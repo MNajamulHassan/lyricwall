@@ -135,24 +135,33 @@ impl LyricsService {
             params.push(("duration", d.as_secs().to_string()));
         }
 
-        let resp = self
-            .client
-            .get(format!("{API}/get"))
-            .query(&params)
-            .send()
-            .await?;
-        if resp.status() != reqwest::StatusCode::NOT_FOUND {
-            let rec: Record = resp.error_for_status()?.json().await?;
-            if rec.usable() {
-                return Ok(rec.into_cached());
+        // `/get` rejects an empty artist with 400, so go straight to search then.
+        let has_artist = !track.artist.is_empty();
+        if has_artist {
+            let resp = self
+                .client
+                .get(format!("{API}/get"))
+                .query(&params)
+                .send()
+                .await?;
+            if resp.status() != reqwest::StatusCode::NOT_FOUND {
+                let rec: Record = resp.error_for_status()?.json().await?;
+                if rec.usable() {
+                    return Ok(rec.into_cached());
+                }
             }
         }
 
         // `/get` missed or only had plain lyrics: search and take the closest duration.
+        let search = if has_artist {
+            &params[..2]
+        } else {
+            &params[..1]
+        };
         let results: Vec<Record> = self
             .client
             .get(format!("{API}/search"))
-            .query(&params[..2])
+            .query(search)
             .send()
             .await?
             .error_for_status()?

@@ -60,20 +60,22 @@ type Props = HashMap<String, OwnedVariant>;
 
 async fn poll(conn: &Connection, current: &mut Option<String>) -> zbus::Result<Option<NowPlaying>> {
     let names = DBusProxy::new(conn).await?.list_names().await?;
-    let mut players: Vec<(String, Props)> = Vec::new();
+    let mut players: Vec<(String, NowPlaying)> = Vec::new();
     for name in names
         .iter()
         .map(|n| n.as_str())
         .filter(|n| n.starts_with(PREFIX))
     {
         match player_props(conn, name).await {
-            Ok(p) => players.push((name.to_string(), p)),
+            Ok(p) => players.push((name.to_string(), to_now_playing(name, &p, Instant::now()))),
             Err(e) => tracing::debug!("skipping {name}: {e}"),
         }
     }
+    // Browsers keep an idle player with no metadata around; never pick it.
+    players.retain(|(_, np)| !np.track.title.trim().is_empty());
     let states: Vec<(String, PlaybackState)> = players
         .iter()
-        .map(|(n, p)| (n.clone(), status(p)))
+        .map(|(n, np)| (n.clone(), np.state))
         .collect();
     *current = pick_player(current.as_deref(), &states);
     let Some(name) = current.as_deref() else {
@@ -82,7 +84,7 @@ async fn poll(conn: &Connection, current: &mut Option<String>) -> zbus::Result<O
     Ok(players
         .into_iter()
         .find(|(n, _)| n == name)
-        .map(|(n, p)| to_now_playing(&n, &p, Instant::now())))
+        .map(|(_, np)| np))
 }
 
 async fn player_props(conn: &Connection, name: &str) -> zbus::Result<Props> {

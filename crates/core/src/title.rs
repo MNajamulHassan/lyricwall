@@ -58,6 +58,13 @@ pub fn clean(track: &Track) -> Track {
             title = t.to_string();
         }
     }
+    // Spotify web briefly reports the tab title "Title • Artist" with no artist.
+    if artist.is_empty() {
+        if let Some((t, a)) = title.split_once(" • ") {
+            artist = a.trim().to_string();
+            title = t.to_string();
+        }
+    }
 
     Track {
         title: squash(&title),
@@ -197,6 +204,14 @@ mod tests {
         assert_eq!(
             run("A", "Part One - Part Two", "spotify"),
             pair("A", "Part One - Part Two")
+        );
+    }
+
+    #[test]
+    fn spotify_web_tab_title_split() {
+        assert_eq!(
+            run("", "Open Hearts • The Weeknd", "chromium"),
+            pair("The Weeknd", "Open Hearts")
         );
     }
 
