@@ -31,13 +31,16 @@ impl MediaSource for Mpris {
             let mut tick = tokio::time::interval(POLL);
             loop {
                 tick.tick().await;
-                let snap = match poll(&conn, &mut current).await {
+                let mut snap = match poll(&conn, &mut current).await {
                     Ok(s) => s,
                     Err(e) => {
                         tracing::debug!("MPRIS poll failed: {e}");
                         continue;
                     }
                 };
+                if let Some(np) = snap.as_mut() {
+                    fix_firefox_position(tx.borrow().as_ref(), np);
+                }
                 // Only notify on change; position always changes while playing, which is fine.
                 tx.send_if_modified(|old| {
                     if *old == snap {
@@ -95,6 +98,29 @@ async fn player_props(conn: &Connection, name: &str) -> zbus::Result<Props> {
         .await?;
     let iface = InterfaceName::from_static_str_unchecked(PLAYER_IFACE);
     Ok(proxy.get_all(iface).await?)
+}
+
+/// Firefox (at least with YouTube) reports `Position` 0 while playing and the real
+/// position only while paused. Treat "playing at 0" on a track we already have a
+/// position for as unknown: keep extrapolating, or resume from the last paused position.
+// shortcut: a Firefox seek is only seen if the page pauses (buffers) long enough for a
+// poll to catch it, and restarting the same track from 0 is missed; subscribe to the
+// `Seeked` signal if that turns out to matter.
+fn fix_firefox_position(prev: Option<&NowPlaying>, np: &mut NowPlaying) {
+    let Some(prev) = prev else { return };
+    if !np.track.source_app.starts_with("firefox")
+        || np.state != PlaybackState::Playing
+        || !np.position.is_zero()
+        || prev.track != np.track
+        || prev.position.is_zero()
+    {
+        return;
+    }
+    np.position = prev.position;
+    if prev.state == PlaybackState::Playing {
+        np.position_at = prev.position_at;
+        np.rate = prev.rate;
+    }
 }
 
 /// Keeps the current player while it plays; otherwise switches to any playing one.
@@ -196,6 +222,61 @@ mod tests {
 
     fn ps(list: &[(&str, PlaybackState)]) -> Vec<(String, PlaybackState)> {
         list.iter().map(|(n, s)| (n.to_string(), *s)).collect()
+    }
+
+    fn snap(app: &str, title: &str, state: PlaybackState, pos_s: u64, at: Instant) -> NowPlaying {
+        NowPlaying {
+            track: Track {
+                title: title.into(),
+                artist: "a".into(),
+                album: None,
+                duration: None,
+                source_app: app.into(),
+            },
+            state,
+            position: Duration::from_secs(pos_s),
+            position_at: at,
+            rate: 1.0,
+        }
+    }
+
+    #[test]
+    fn firefox_zero_while_playing_keeps_running_anchor() {
+        let t0 = Instant::now();
+        let prev = snap("firefox.instance_1", "x", Playing, 2, t0);
+        let mut np = snap(
+            "firefox.instance_1",
+            "x",
+            Playing,
+            0,
+            t0 + Duration::from_secs(5),
+        );
+        fix_firefox_position(Some(&prev), &mut np);
+        assert_eq!(np, prev);
+    }
+
+    #[test]
+    fn firefox_resumes_from_paused_position() {
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_secs(1);
+        let prev = snap("firefox.instance_1", "x", Paused, 25, t0);
+        let mut np = snap("firefox.instance_1", "x", Playing, 0, t1);
+        fix_firefox_position(Some(&prev), &mut np);
+        assert_eq!((np.position, np.position_at), (Duration::from_secs(25), t1));
+    }
+
+    #[test]
+    fn firefox_new_track_and_other_players_untouched() {
+        let t0 = Instant::now();
+        let prev = snap("firefox.instance_1", "x", Playing, 30, t0);
+        let mut new_track = snap("firefox.instance_1", "y", Playing, 0, t0);
+        fix_firefox_position(Some(&prev), &mut new_track);
+        assert!(new_track.position.is_zero());
+
+        let prev = snap("spotify", "x", Playing, 30, t0);
+        let mut restart = snap("spotify", "x", Playing, 0, t0);
+        fix_firefox_position(Some(&prev), &mut restart);
+        assert!(restart.position.is_zero());
     }
 
     #[test]

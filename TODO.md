@@ -14,3 +14,6 @@ Deferred items, by phase. Don't build these until their phase starts.
 - Config file (JSON via `directories`), persisted sync offset, hot reload (phase 4).
 - Share codes `LW1-` + base64url(deflate(config JSON)) (phase 4).
 - Hide lyrics while paused (setting).
+
+## Firefox MPRIS quirk (Phase 1, Linux)
+- Firefox reports `Position` 0 while YouTube plays and the real value only while paused. `mpris::fix_firefox_position` keeps the local clock running instead. Still wrong: starting the engine mid-song in Firefox (clock starts at 0 until the next pause), and seeks that don't make the page buffer. If these matter, try listening for the MPRIS `Seeked` signal.
