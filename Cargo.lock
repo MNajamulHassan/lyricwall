@@ -768,6 +768,7 @@ dependencies = [
 name = "lyricwall-media"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "lyricwall-core",
  "thiserror",
  "tokio",

@@ -1,20 +1,21 @@
 //! MPRIS backend (Linux, D-Bus session bus).
 
 use crate::{MediaError, MediaSource};
+use futures_util::StreamExt;
 use lyricwall_core::{NowPlaying, PlaybackState, Track};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use zbus::fdo::{DBusProxy, PropertiesProxy};
-use zbus::names::InterfaceName;
-use zbus::Connection;
+use zbus::message::{Message, Type};
+use zbus::names::{BusName, InterfaceName};
+use zbus::{Connection, MatchRule, MessageStream};
 use zbus::{OwnedVariant, Variant};
 
 const PREFIX: &str = "org.mpris.MediaPlayer2.";
 const PLAYER_IFACE: &str = "org.mpris.MediaPlayer2.Player";
 const OBJECT_PATH: &str = "/org/mpris/MediaPlayer2";
-// shortcut: polls instead of subscribing to PropertiesChanged/Seeked, so a seek can
-// show up to one interval late; switch to signals if that is noticeable.
+// Polling finds players, tracks and play/pause; seeks arrive instantly via the `Seeked` signal.
 const POLL: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Default)]
@@ -22,34 +23,62 @@ pub struct Mpris;
 
 impl MediaSource for Mpris {
     async fn start(self) -> Result<watch::Receiver<Option<NowPlaying>>, MediaError> {
+        let err = |what: &str, e: zbus::Error| MediaError::Backend(format!("{what}: {e}"));
         let conn = Connection::session()
             .await
-            .map_err(|e| MediaError::Backend(format!("D-Bus session bus: {e}")))?;
+            .map_err(|e| err("D-Bus session bus", e))?;
+        let dbus = DBusProxy::new(&conn)
+            .await
+            .map_err(|e| err("D-Bus proxy", e))?;
+        let rule = MatchRule::builder()
+            .msg_type(Type::Signal)
+            .interface(PLAYER_IFACE)
+            .member("Seeked")
+            .path(OBJECT_PATH)
+            .build()
+            .map_err(|e| err("Seeked match rule", e))?;
+        let mut seeks = MessageStream::for_match_rule(rule, &conn, None)
+            .await
+            .map_err(|e| err("Seeked subscription", e))?;
+
         let (tx, rx) = watch::channel(None);
         tokio::spawn(async move {
             let mut current: Option<String> = None;
             let mut tick = tokio::time::interval(POLL);
             loop {
-                tick.tick().await;
-                let mut snap = match poll(&conn, &mut current).await {
-                    Ok(s) => s,
-                    Err(e) => {
-                        tracing::debug!("MPRIS poll failed: {e}");
-                        continue;
+                tokio::select! {
+                    _ = tick.tick() => {
+                        let mut snap = match poll(&conn, &dbus, &mut current).await {
+                            Ok(s) => s,
+                            Err(e) => {
+                                tracing::debug!("MPRIS poll failed: {e}");
+                                continue;
+                            }
+                        };
+                        if let Some(np) = snap.as_mut() {
+                            keep_trusted_position(tx.borrow().as_ref(), np);
+                        }
+                        tx.send_if_modified(|old| {
+                            if *old == snap {
+                                false
+                            } else {
+                                *old = snap;
+                                true
+                            }
+                        });
                     }
-                };
-                if let Some(np) = snap.as_mut() {
-                    fix_firefox_position(tx.borrow().as_ref(), np);
+                    Some(Ok(msg)) = seeks.next() => {
+                        if let Some(pos) = seek_from(&dbus, current.as_deref(), &msg).await {
+                            tracing::debug!(?pos, "Seeked");
+                            tx.send_modify(|s| {
+                                if let Some(np) = s {
+                                    np.position = pos;
+                                    np.position_at = Instant::now();
+                                }
+                            });
+                        }
+                    }
                 }
-                // Only notify on change; position always changes while playing, which is fine.
-                tx.send_if_modified(|old| {
-                    if *old == snap {
-                        false
-                    } else {
-                        *old = snap;
-                        true
-                    }
-                });
                 if tx.is_closed() {
                     break;
                 }
@@ -59,10 +88,25 @@ impl MediaSource for Mpris {
     }
 }
 
+/// Position from a `Seeked` signal, if it came from the player we're following.
+async fn seek_from(dbus: &DBusProxy<'_>, current: Option<&str>, msg: &Message) -> Option<Duration> {
+    let name = BusName::try_from(current?).ok()?;
+    let owner = dbus.get_name_owner(name).await.ok()?;
+    if msg.header().sender()?.as_str() != owner.as_str() {
+        return None;
+    }
+    let us: i64 = msg.body().deserialize().ok()?;
+    Some(Duration::from_micros(u64::try_from(us).unwrap_or(0)))
+}
+
 type Props = HashMap<String, OwnedVariant>;
 
-async fn poll(conn: &Connection, current: &mut Option<String>) -> zbus::Result<Option<NowPlaying>> {
-    let names = DBusProxy::new(conn).await?.list_names().await?;
+async fn poll(
+    conn: &Connection,
+    dbus: &DBusProxy<'_>,
+    current: &mut Option<String>,
+) -> zbus::Result<Option<NowPlaying>> {
+    let names = dbus.list_names().await?;
     let mut players: Vec<(String, NowPlaying)> = Vec::new();
     for name in names
         .iter()
@@ -100,19 +144,17 @@ async fn player_props(conn: &Connection, name: &str) -> zbus::Result<Props> {
     Ok(proxy.get_all(iface).await?)
 }
 
-/// Firefox (at least with YouTube) reports `Position` 0 while playing and the real
-/// position only while paused. Treat "playing at 0" on a track we already have a
-/// position for as unknown: keep extrapolating, or resume from the last paused position.
-// shortcut: a Firefox seek is only seen if the page pauses (buffers) long enough for a
-// poll to catch it, and restarting the same track from 0 is missed; subscribe to the
-// `Seeked` signal if that turns out to matter.
-fn fix_firefox_position(prev: Option<&NowPlaying>, np: &mut NowPlaying) {
+/// Firefox reports a meaningless `Position` while playing (mostly 0, sometimes stale
+/// values) but a correct one while paused, and sends correct `Seeked` signals. So while a
+/// Firefox track keeps playing, ignore the polled position and keep the last trusted
+/// anchor: track start, last seek, or the position it was paused at.
+// shortcut: if the engine starts mid-song in Firefox, the position is unknown until the
+// first pause or seek; there's nothing better to read from Firefox.
+fn keep_trusted_position(prev: Option<&NowPlaying>, np: &mut NowPlaying) {
     let Some(prev) = prev else { return };
     if !np.track.source_app.starts_with("firefox")
         || np.state != PlaybackState::Playing
-        || !np.position.is_zero()
         || prev.track != np.track
-        || prev.position.is_zero()
     {
         return;
     }
@@ -251,7 +293,22 @@ mod tests {
             0,
             t0 + Duration::from_secs(5),
         );
-        fix_firefox_position(Some(&prev), &mut np);
+        keep_trusted_position(Some(&prev), &mut np);
+        assert_eq!(np, prev);
+    }
+
+    #[test]
+    fn firefox_stale_nonzero_while_playing_ignored() {
+        let t0 = Instant::now();
+        let prev = snap("firefox.instance_1", "x", Playing, 40, t0);
+        let mut np = snap(
+            "firefox.instance_1",
+            "x",
+            Playing,
+            20,
+            t0 + Duration::from_secs(5),
+        );
+        keep_trusted_position(Some(&prev), &mut np);
         assert_eq!(np, prev);
     }
 
@@ -261,7 +318,7 @@ mod tests {
         let t1 = t0 + Duration::from_secs(1);
         let prev = snap("firefox.instance_1", "x", Paused, 25, t0);
         let mut np = snap("firefox.instance_1", "x", Playing, 0, t1);
-        fix_firefox_position(Some(&prev), &mut np);
+        keep_trusted_position(Some(&prev), &mut np);
         assert_eq!((np.position, np.position_at), (Duration::from_secs(25), t1));
     }
 
@@ -270,12 +327,12 @@ mod tests {
         let t0 = Instant::now();
         let prev = snap("firefox.instance_1", "x", Playing, 30, t0);
         let mut new_track = snap("firefox.instance_1", "y", Playing, 0, t0);
-        fix_firefox_position(Some(&prev), &mut new_track);
+        keep_trusted_position(Some(&prev), &mut new_track);
         assert!(new_track.position.is_zero());
 
         let prev = snap("spotify", "x", Playing, 30, t0);
         let mut restart = snap("spotify", "x", Playing, 0, t0);
-        fix_firefox_position(Some(&prev), &mut restart);
+        keep_trusted_position(Some(&prev), &mut restart);
         assert!(restart.position.is_zero());
     }
 
