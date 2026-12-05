@@ -35,6 +35,7 @@ pub struct Display {
     /// Draw times in the last second, for the debug overlay's FPS.
     frames: std::collections::VecDeque<std::time::Instant>,
     scene: lyricwall_render::SceneSettings,
+    text_height: f32,
     /// The depth map currently on the GPU, to notice when a new one arrives.
     uploaded_depth: Option<Arc<lyricwall_depth::DepthMap>>,
     failed: bool,
@@ -46,6 +47,7 @@ impl Display {
         image: image::RgbaImage,
         lyric: SharedState,
         scene: lyricwall_render::SceneSettings,
+        text_height: f32,
     ) -> Self {
         Self {
             rt,
@@ -56,6 +58,7 @@ impl Display {
             lyric,
             frames: Default::default(),
             scene,
+            text_height,
             uploaded_depth: None,
             failed: false,
         }
@@ -111,7 +114,9 @@ impl Display {
                 color_space: wgpu::SurfaceColorSpace::Auto,
             };
             if self.renderer.is_none() {
-                self.renderer = Some(Renderer::new(gpu, format, &self.image));
+                let mut renderer = Renderer::new(gpu, format, &self.image);
+                renderer.set_text_height(self.text_height);
+                self.renderer = Some(renderer);
             }
             self.target = Some(Target { surface, config });
         }

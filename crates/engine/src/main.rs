@@ -57,6 +57,7 @@ async fn main() -> Result<()> {
                 data: &d.data,
                 settings: args.scene_settings(),
             }),
+            args.text_height(),
             (1920, 1080),
             out,
         )
@@ -65,7 +66,11 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     let screen = match &args.wallpaper {
-        Some(path) => Some(start_display(path, args.scene_settings())?),
+        Some(path) => Some(start_display(
+            path,
+            args.scene_settings(),
+            args.text_height(),
+        )?),
         None => None,
     };
     if let (true, Some(path)) = (args.scene, &args.wallpaper) {
@@ -389,7 +394,11 @@ impl Screen {
 }
 
 /// Starts the wallpaper on its own thread, on Wayland if available, else X11.
-fn start_display(path: &std::path::Path, scene: lyricwall_render::SceneSettings) -> Result<Screen> {
+fn start_display(
+    path: &std::path::Path,
+    scene: lyricwall_render::SceneSettings,
+    text_height: f32,
+) -> Result<Screen> {
     use lyricwall_host::{wayland::WaylandHost, x11::X11Host, Layer};
     // shortcut: 8192 px is safe on desktop GPUs; query the real limit if a GPU rejects it.
     let image = lyricwall_render::load_image(path, 8192)?;
@@ -399,6 +408,7 @@ fn start_display(path: &std::path::Path, scene: lyricwall_render::SceneSettings)
         image,
         state.clone(),
         scene,
+        text_height,
     );
     let waker = if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
         let host = WaylandHost::connect(Layer::Background)
@@ -430,7 +440,7 @@ where
 }
 
 const USAGE: &str =
-    "usage: lyricwall [--offset-ms N] [--wallpaper PATH] [--scene [--depth Z] [--feather F]] [--snapshot OUT.png [--text LINE] [--debug]] [--depth-map OUT.png]";
+    "usage: lyricwall [--offset-ms N] [--wallpaper PATH] [--height H] [--scene [--depth Z] [--feather F]] [--snapshot OUT.png [--text LINE] [--debug]] [--depth-map OUT.png]";
 
 #[derive(Debug, Default, PartialEq)]
 struct Args {
@@ -451,9 +461,15 @@ struct Args {
     depth: Option<f32>,
     /// Soft edge width in depth units.
     feather: Option<f32>,
+    /// Vertical centre of the lyrics, 0 (top) ..= 1 (bottom).
+    height: Option<f32>,
 }
 
 impl Args {
+    fn text_height(&self) -> f32 {
+        self.height.unwrap_or(lyricwall_render::DEFAULT_TEXT_HEIGHT)
+    }
+
     fn scene_settings(&self) -> lyricwall_render::SceneSettings {
         let d = lyricwall_render::SceneSettings::default();
         lyricwall_render::SceneSettings {
@@ -502,6 +518,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args> {
             "--scene" => args.scene = true,
             "--depth" => args.depth = Some(parse_unit(&flag, &value()?)?),
             "--feather" => args.feather = Some(parse_unit(&flag, &value()?)?),
+            "--height" => args.height = Some(parse_unit(&flag, &value()?)?),
             _ => bail!("unknown argument: {a}\n{USAGE}"),
         }
     }

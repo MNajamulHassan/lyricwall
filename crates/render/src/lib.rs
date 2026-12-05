@@ -126,6 +126,11 @@ impl Renderer {
         self.scene.set_settings(&gpu.queue, settings);
     }
 
+    /// Vertical centre of the lyric block: 0 = top of the screen, 1 = bottom.
+    pub fn set_text_height(&mut self, height: f32) {
+        self.text.set_height(height);
+    }
+
     /// Small status line near the bottom (e.g. depth model progress), or `None`.
     pub fn set_status(&mut self, text: Option<&str>) {
         self.status = text.map(String::from);
@@ -188,11 +193,15 @@ pub struct SnapshotDepth<'a> {
     pub settings: SceneSettings,
 }
 
+/// Vertical position used when no `--height` is given.
+pub const DEFAULT_TEXT_HEIGHT: f32 = text::DEFAULT_HEIGHT;
+
 pub async fn snapshot(
     image: &image::RgbaImage,
     lyric: Option<&str>,
     debug: Option<&str>,
     depth: Option<SnapshotDepth<'_>>,
+    text_height: f32,
     size: (u32, u32),
     out: &Path,
 ) -> Result<(), RenderError> {
@@ -222,6 +231,7 @@ pub async fn snapshot(
     let now = Instant::now();
     renderer.set_lyric(lyric, now);
     renderer.set_debug(debug);
+    renderer.set_text_height(text_height);
     if let Some(d) = depth {
         renderer.set_depth(&gpu, d.width, d.height, d.data);
         renderer.set_scene_settings(&gpu, d.settings);

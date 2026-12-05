@@ -18,7 +18,8 @@ const ATLAS_SIZE: u32 = 1024;
 
 /// Font size relative to surface height, and where the text block is centred.
 const SIZE_OF_HEIGHT: f32 = 0.045;
-const ANCHOR_Y: f32 = 0.70;
+/// Default vertical centre of the lyric block, as a fraction of height.
+pub(crate) const DEFAULT_HEIGHT: f32 = 0.70;
 const MAX_WIDTH: f32 = 0.80;
 const LINE_SPACING: f32 = 1.15;
 const DEBUG_SIZE_OF_HEIGHT: f32 = 0.018;
@@ -57,6 +58,8 @@ pub(crate) struct Text {
     /// Laid-out quads per line at `screen_size`, at full opacity.
     layouts: Vec<(String, Vec<Instance>)>,
     screen_size: (u32, u32),
+    /// Vertical centre of the lyric block, 0 = top, 1 = bottom.
+    height: f32,
 }
 
 impl Text {
@@ -201,6 +204,7 @@ impl Text {
             instance_count: 0,
             layouts: Vec::new(),
             screen_size: (0, 0),
+            height: DEFAULT_HEIGHT,
         }
     }
 
@@ -211,6 +215,13 @@ impl Text {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         })
+    }
+
+    pub fn set_height(&mut self, height: f32) {
+        if height != self.height {
+            self.height = height;
+            self.layouts.clear();
+        }
     }
 
     /// Uploads instances for `lines` (text, opacity). Call before the render pass.
@@ -292,7 +303,7 @@ impl Text {
         pass.draw(0..4, 0..self.instance_count);
     }
 
-    /// Lyric line: wrapped and centred around `ANCHOR_Y`.
+    /// Lyric line: wrapped and centred around `self.height`.
     fn layout(&mut self, queue: &wgpu::Queue, text: &str, size: (u32, u32)) -> Vec<Instance> {
         let (w, h) = (size.0 as f32, size.1 as f32);
         let font_px = (h * SIZE_OF_HEIGHT).max(8.0);
@@ -302,7 +313,7 @@ impl Text {
         let lines = lyricwall_core::layout::wrap(text, w * MAX_WIDTH, |s| line_width(&scaled, s));
         let line_height = (scaled.height() + scaled.line_gap()) * LINE_SPACING;
         let first_baseline =
-            h * ANCHOR_Y - line_height * lines.len() as f32 / 2.0 + scaled.ascent();
+            h * self.height - line_height * lines.len() as f32 / 2.0 + scaled.ascent();
         self.place(
             queue,
             &font,
