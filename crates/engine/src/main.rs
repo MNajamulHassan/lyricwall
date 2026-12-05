@@ -255,16 +255,29 @@ impl Screen {
     }
 }
 
-/// Starts the wallpaper on its own thread.
+/// Starts the wallpaper on its own thread, on Wayland if available, else X11.
 fn start_display(path: &std::path::Path) -> Result<Screen> {
-    use lyricwall_host::DesktopHost;
+    use lyricwall_host::{wayland::WaylandHost, x11::X11Host, Layer};
     // shortcut: 8192 px is safe on desktop GPUs; query the real limit if a GPU rejects it.
     let image = lyricwall_render::load_image(path, 8192)?;
-    let host = lyricwall_host::wayland::WaylandHost::connect(lyricwall_host::Layer::Background)
-        .context("connecting to the Wayland compositor")?;
-    let waker = host.waker();
     let state = display::SharedState::default();
     let app = display::Display::new(tokio::runtime::Handle::current(), image, state.clone());
+    let waker = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        let host = WaylandHost::connect(Layer::Background)
+            .context("connecting to the Wayland compositor")?;
+        spawn_host(host, app)?
+    } else {
+        let host = X11Host::connect().context("connecting to the X server")?;
+        spawn_host(host, app)?
+    };
+    Ok(Screen { state, waker })
+}
+
+fn spawn_host<H>(host: H, app: display::Display) -> Result<lyricwall_host::Waker>
+where
+    H: lyricwall_host::DesktopHost + Send + 'static,
+{
+    let waker = host.waker();
     std::thread::Builder::new()
         .name("display".into())
         .spawn(move || {
@@ -275,7 +288,7 @@ fn start_display(path: &std::path::Path) -> Result<Screen> {
             tracing::error!("wallpaper surface stopped, exiting");
             std::process::exit(1);
         })?;
-    Ok(Screen { state, waker })
+    Ok(waker)
 }
 
 const USAGE: &str =

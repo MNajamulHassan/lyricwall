@@ -12,3 +12,4 @@ tracing.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 smithay-client-toolkit.workspace = true
+x11rb.workspace = true

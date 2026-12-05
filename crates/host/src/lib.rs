@@ -5,6 +5,8 @@ use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 #[cfg(target_os = "linux")]
 pub mod wayland;
 #[cfg(target_os = "linux")]
+pub mod x11;
+#[cfg(target_os = "linux")]
 pub use smithay_client_toolkit::shell::wlr_layer::Layer;
 
 #[derive(Debug, thiserror::Error)]

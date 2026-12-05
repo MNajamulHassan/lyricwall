@@ -30,7 +30,7 @@ ab_glyph = "0.2"
 bytemuck = { version = "1", features = ["derive"] }
 raw-window-handle = "0.6"
 smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop", "system"] }
-x11rb = "0.14"
+x11rb = { version = "0.14", features = ["allow-unsafe-code", "dl-libxcb"] }
 
 # Image decoding and wgpu are very slow unoptimised; keep our own crates fast to rebuild.
 [profile.dev.package."*"]
