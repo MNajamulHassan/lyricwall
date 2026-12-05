@@ -21,7 +21,9 @@ struct SceneParams {
     text_depth: f32,
     feather: f32,
     enabled: f32,
-    _pad: f32,
+    strength: f32,
+    parallax: vec2<f32>,
+    _pad: vec2<f32>,
 };
 
 @group(1) @binding(0) var<uniform> scene: SceneParams;
@@ -36,11 +38,19 @@ struct VsOut {
     @location(3) overlay: f32,
 };
 
+/// The wallpaper zooms in slightly while parallax is on, so shifted pixels never
+/// reveal its edges. Must match wallpaper.wgsl.
+fn zoom(uv: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(0.5) + (uv - vec2<f32>(0.5)) / (1.0 + 2.0 * scene.strength);
+}
+
 @vertex
 fn vs_main(@builtin(vertex_index) i: u32, inst: Instance) -> VsOut {
     // Triangle strip corners: (0,0) (1,0) (0,1) (1,1)
     let corner = vec2<f32>(f32(i & 1u), f32(i >> 1u));
-    let px = inst.rect.xy + corner * inst.rect.zw;
+    // Scene parallax: lyric text moves with its own depth; overlays stay put.
+    let shift = -scene.parallax * scene.text_depth * screen.size * (1.0 - inst.params.y);
+    let px = inst.rect.xy + corner * inst.rect.zw + shift;
     var out: VsOut;
     out.pos = vec4<f32>(px.x / screen.size.x * 2.0 - 1.0, 1.0 - px.y / screen.size.y * 2.0, 0.0, 1.0);
     out.uv = mix(inst.uv.xy, inst.uv.zw, corner);
@@ -58,8 +68,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     var a = smoothstep(0.5 - aa, 0.5 + aa, d) * in.color.a;
 
     // Scene mode: hide text where the wallpaper is nearer than the text.
-    let screen_uv = in.pos.xy / screen.size;
-    let image_uv = screen_uv * scene.cover_scale + scene.cover_offset;
+    let screen_uv = zoom(in.pos.xy / screen.size);
+    let image_uv = screen_uv * scene.cover_scale + scene.cover_offset
+        + scene.parallax * scene.text_depth * scene.cover_scale;
     let scene_depth = textureSample(depth_map, depth_samp, image_uv).r;
     let hidden = smoothstep(scene.text_depth - scene.feather, scene.text_depth + scene.feather, scene_depth);
     a = a * (1.0 - hidden * scene.enabled * (1.0 - in.overlay));

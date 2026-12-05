@@ -56,6 +56,7 @@ async fn main() -> Result<()> {
                 height: d.height,
                 data: &d.data,
                 settings: args.scene_settings(),
+                pointer: args.pointer,
             }),
             args.text_height(),
             (1920, 1080),
@@ -440,7 +441,7 @@ where
 }
 
 const USAGE: &str =
-    "usage: lyricwall [--offset-ms N] [--wallpaper PATH] [--height H] [--scene [--depth Z] [--feather F]] [--snapshot OUT.png [--text LINE] [--debug]] [--depth-map OUT.png]";
+    "usage: lyricwall [--offset-ms N] [--wallpaper PATH] [--height H] [--scene [--depth Z] [--feather F] [--parallax S]] [--snapshot OUT.png [--text LINE] [--debug] [--pointer X,Y]] [--depth-map OUT.png]";
 
 #[derive(Debug, Default, PartialEq)]
 struct Args {
@@ -463,6 +464,10 @@ struct Args {
     feather: Option<f32>,
     /// Vertical centre of the lyrics, 0 (top) ..= 1 (bottom).
     height: Option<f32>,
+    /// Mouse parallax strength (fraction of the screen); 0 disables.
+    parallax: Option<f32>,
+    /// Snapshot only: pointer position "X,Y" in 0..=1 for the parallax.
+    pointer: Option<(f32, f32)>,
 }
 
 impl Args {
@@ -475,6 +480,7 @@ impl Args {
         lyricwall_render::SceneSettings {
             text_depth: self.depth.unwrap_or(d.text_depth),
             feather: self.feather.unwrap_or(d.feather),
+            parallax: self.parallax.unwrap_or(d.parallax),
         }
     }
 }
@@ -519,6 +525,14 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args> {
             "--depth" => args.depth = Some(parse_unit(&flag, &value()?)?),
             "--feather" => args.feather = Some(parse_unit(&flag, &value()?)?),
             "--height" => args.height = Some(parse_unit(&flag, &value()?)?),
+            "--parallax" => args.parallax = Some(parse_unit(&flag, &value()?)?),
+            "--pointer" => {
+                let v = value()?;
+                let (x, y) = v
+                    .split_once(',')
+                    .with_context(|| format!("--pointer wants X,Y, got {v}"))?;
+                args.pointer = Some((parse_unit(&flag, x)?, parse_unit(&flag, y)?));
+            }
             _ => bail!("unknown argument: {a}\n{USAGE}"),
         }
     }

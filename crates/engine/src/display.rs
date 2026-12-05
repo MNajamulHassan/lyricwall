@@ -194,6 +194,10 @@ impl HostApp for Display {
         animating
     }
 
+    fn pointer(&mut self, _id: SurfaceId, pos: Option<(f32, f32)>) -> bool {
+        self.renderer.as_mut().is_some_and(|r| r.set_pointer(pos))
+    }
+
     fn should_quit(&self) -> bool {
         self.failed
     }

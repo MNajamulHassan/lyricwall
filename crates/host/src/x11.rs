@@ -72,9 +72,13 @@ impl X11Host {
             0,
             WindowClass::INPUT_OUTPUT,
             visual,
-            &CreateWindowAux::new()
-                .background_pixel(black)
-                .event_mask(EventMask::EXPOSURE | EventMask::STRUCTURE_NOTIFY),
+            &CreateWindowAux::new().background_pixel(black).event_mask(
+                EventMask::EXPOSURE
+                    | EventMask::STRUCTURE_NOTIFY
+                    | EventMask::POINTER_MOTION
+                    | EventMask::ENTER_WINDOW
+                    | EventMask::LEAVE_WINDOW,
+            ),
         )
         .map_err(platform)?;
         conn.change_property32(
@@ -129,6 +133,13 @@ impl X11Host {
             atoms,
             size,
         })
+    }
+
+    fn norm(&self, x: i16, y: i16) -> (f32, f32) {
+        (
+            f32::from(x) / self.size.0.max(1) as f32,
+            f32::from(y) / self.size.1.max(1) as f32,
+        )
     }
 
     fn target(&self) -> Option<RawTarget> {
@@ -186,6 +197,13 @@ impl DesktopHost for X11Host {
                     Event::ClientMessage(e) if e.type_ == self.atoms.LYRICWALL_WAKE => {
                         redraw = true
                     }
+                    Event::MotionNotify(e) => {
+                        redraw |= app.pointer(ID, Some(self.norm(e.event_x, e.event_y)));
+                    }
+                    Event::EnterNotify(e) => {
+                        redraw |= app.pointer(ID, Some(self.norm(e.event_x, e.event_y)));
+                    }
+                    Event::LeaveNotify(_) => redraw |= app.pointer(ID, None),
                     Event::DestroyNotify(e) if e.window == self.window => {
                         app.closed(ID);
                         return Ok(());

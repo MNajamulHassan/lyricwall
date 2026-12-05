@@ -12,6 +12,9 @@ pub struct SceneSettings {
     pub text_depth: f32,
     /// Half-width of the soft edge, in depth units, to hide depth-map blur.
     pub feather: f32,
+    /// Mouse parallax strength: the nearest pixels move up to this fraction of the
+    /// screen. 0 disables it.
+    pub parallax: f32,
 }
 
 impl Default for SceneSettings {
@@ -19,6 +22,7 @@ impl Default for SceneSettings {
         Self {
             text_depth: 0.5,
             feather: 0.04,
+            parallax: 0.02,
         }
     }
 }
@@ -32,7 +36,11 @@ struct Params {
     feather: f32,
     /// 1.0 once a depth map is loaded, else 0.0 (flat overlay).
     enabled: f32,
-    _pad: f32,
+    /// Parallax strength; also how much the wallpaper is zoomed to hide its edges.
+    strength: f32,
+    /// Current mouse offset times strength, in screen-uv units.
+    parallax: [f32; 2],
+    _pad: [f32; 2],
 }
 
 pub(crate) struct Scene {
@@ -42,6 +50,7 @@ pub(crate) struct Scene {
     sampler: wgpu::Sampler,
     settings: SceneSettings,
     enabled: bool,
+    offset: [f32; 2],
     image_size: (u32, u32),
     target_size: (u32, u32),
 }
@@ -103,6 +112,7 @@ impl Scene {
             sampler,
             settings: SceneSettings::default(),
             enabled: false,
+            offset: [0.0; 2],
             image_size,
             target_size: (0, 0),
         };
@@ -133,6 +143,19 @@ impl Scene {
         }
     }
 
+    /// Whether mouse parallax does anything (depth loaded and strength > 0).
+    pub fn parallax_active(&self) -> bool {
+        self.enabled && self.settings.parallax > 0.0
+    }
+
+    /// `offset` in -1..=1 per axis from the smoothed pointer.
+    pub fn set_parallax(&mut self, queue: &wgpu::Queue, offset: [f32; 2]) {
+        if offset != self.offset {
+            self.offset = offset;
+            self.write(queue);
+        }
+    }
+
     pub fn set_target(&mut self, queue: &wgpu::Queue, size: (u32, u32)) {
         if size != self.target_size {
             self.target_size = size;
@@ -148,7 +171,20 @@ impl Scene {
             text_depth: self.settings.text_depth,
             feather: self.settings.feather.max(0.001),
             enabled: if self.enabled { 1.0 } else { 0.0 },
-            _pad: 0.0,
+            strength: if self.parallax_active() {
+                self.settings.parallax
+            } else {
+                0.0
+            },
+            parallax: if self.parallax_active() {
+                [
+                    self.offset[0] * self.settings.parallax,
+                    self.offset[1] * self.settings.parallax,
+                ]
+            } else {
+                [0.0; 2]
+            },
+            _pad: [0.0; 2],
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&p));
     }

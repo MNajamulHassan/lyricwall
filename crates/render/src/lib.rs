@@ -7,6 +7,7 @@ mod text;
 mod wallpaper;
 
 use lyricwall_core::anim::LineTransition;
+use lyricwall_core::parallax::Parallax;
 use scene::Scene;
 pub use scene::SceneSettings;
 use std::path::Path;
@@ -94,6 +95,7 @@ pub struct Renderer {
     scene: Scene,
     text: Text,
     lyric: LineTransition,
+    parallax: Parallax,
     debug: Option<String>,
     status: Option<String>,
 }
@@ -102,10 +104,11 @@ impl Renderer {
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, image: &image::RgbaImage) -> Self {
         let scene = Scene::new(&gpu.device, &gpu.queue, image.dimensions());
         Self {
-            wallpaper: Wallpaper::new(&gpu.device, &gpu.queue, format, image),
+            wallpaper: Wallpaper::new(&gpu.device, &gpu.queue, format, image, &scene.layout),
             text: Text::new(&gpu.device, format, &scene.layout),
             scene,
             lyric: LineTransition::default(),
+            parallax: Parallax::default(),
             debug: None,
             status: None,
         }
@@ -124,6 +127,13 @@ impl Renderer {
 
     pub fn set_scene_settings(&mut self, gpu: &Gpu, settings: SceneSettings) {
         self.scene.set_settings(&gpu.queue, settings);
+    }
+
+    /// Pointer position in 0..=1 surface coordinates, or `None` when it left. Returns
+    /// true if parallax is active, i.e. the caller should redraw.
+    pub fn set_pointer(&mut self, pos: Option<(f32, f32)>) -> bool {
+        self.parallax.set_pointer(pos);
+        self.scene.parallax_active()
     }
 
     /// Vertical centre of the lyric block: 0 = top of the screen, 1 = bottom.
@@ -152,6 +162,8 @@ impl Renderer {
     ) -> bool {
         let lines = self.lyric.visible(now);
         self.scene.set_target(&gpu.queue, size);
+        let offset = self.parallax.step(now);
+        self.scene.set_parallax(&gpu.queue, offset);
         self.text.prepare(
             &gpu.device,
             &gpu.queue,
@@ -175,11 +187,12 @@ impl Renderer {
                 })],
                 ..Default::default()
             });
-            self.wallpaper.draw(&gpu.queue, &mut pass, size);
+            self.wallpaper
+                .draw(&gpu.queue, &mut pass, size, &self.scene.bind_group);
             self.text.draw(&mut pass, &self.scene.bind_group);
         }
         gpu.queue.submit([encoder.finish()]);
-        self.lyric.animating(now)
+        self.lyric.animating(now) || (self.scene.parallax_active() && !self.parallax.settled())
     }
 }
 
@@ -191,6 +204,8 @@ pub struct SnapshotDepth<'a> {
     pub height: u32,
     pub data: &'a [u16],
     pub settings: SceneSettings,
+    /// Pointer position (0..=1) to render the settled parallax for.
+    pub pointer: Option<(f32, f32)>,
 }
 
 /// Vertical position used when no `--height` is given.
@@ -232,16 +247,18 @@ pub async fn snapshot(
     renderer.set_lyric(lyric, now);
     renderer.set_debug(debug);
     renderer.set_text_height(text_height);
+    let mut settle = false;
     if let Some(d) = depth {
         renderer.set_depth(&gpu, d.width, d.height, d.data);
         renderer.set_scene_settings(&gpu, d.settings);
+        settle = renderer.set_pointer(d.pointer);
     }
-    renderer.draw(
-        &gpu,
-        &texture.create_view(&Default::default()),
-        size,
-        now + lyricwall_core::anim::FADE,
-    );
+    let view = texture.create_view(&Default::default());
+    if settle {
+        // Starts the parallax easing clock; the frame we keep is long after, fully settled.
+        renderer.draw(&gpu, &view, size, now);
+    }
+    renderer.draw(&gpu, &view, size, now + std::time::Duration::from_secs(5));
 
     // Rows in a texture-to-buffer copy must be 256-byte aligned.
     let unpadded = size.0 * 4;

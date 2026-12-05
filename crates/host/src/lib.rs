@@ -36,6 +36,11 @@ pub trait HostApp {
     /// Draw and present one frame. Return true to be asked again on the next display
     /// frame (only while animating); false lets the loop sleep until woken.
     fn draw(&mut self, id: SurfaceId) -> bool;
+    /// The pointer moved over the surface (`pos` in 0..=1 surface coordinates) or left
+    /// it (`None`). Return true to get a redraw (e.g. for parallax).
+    fn pointer(&mut self, _id: SurfaceId, _pos: Option<(f32, f32)>) -> bool {
+        false
+    }
     /// Return true to leave [`DesktopHost::run`].
     fn should_quit(&self) -> bool {
         false

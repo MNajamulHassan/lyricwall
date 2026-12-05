@@ -17,12 +17,16 @@ use smithay_client_toolkit::{
         calloop_wayland_source::WaylandSource,
         client::{
             globals::registry_queue_init,
-            protocol::{wl_output, wl_surface},
+            protocol::{wl_output, wl_pointer, wl_seat, wl_surface},
             Connection, Proxy, QueueHandle,
         },
     },
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
+    seat::{
+        pointer::{PointerEvent, PointerEventKind, PointerHandler},
+        Capability, SeatHandler, SeatState,
+    },
     shell::{
         wlr_layer::{
             Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
@@ -88,6 +92,8 @@ impl DesktopHost for WaylandHost {
         let mut state = State {
             registry: RegistryState::new(&globals),
             output: OutputState::new(&globals, &qh),
+            seat: SeatState::new(&globals, &qh),
+            pointer: None,
             display_ptr: self.conn.backend().display_ptr().cast(),
             layer,
             qh: qh.clone(),
@@ -124,6 +130,8 @@ impl DesktopHost for WaylandHost {
 struct State {
     registry: RegistryState,
     output: OutputState,
+    seat: SeatState,
+    pointer: Option<wl_pointer::WlPointer>,
     display_ptr: *mut std::ffi::c_void,
     layer: LayerSurface,
     qh: QueueHandle<State>,
@@ -263,13 +271,77 @@ impl LayerShellHandler for State {
     }
 }
 
+impl SeatHandler for State {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seat
+    }
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        seat: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Pointer && self.pointer.is_none() {
+            match self.seat.get_pointer(qh, &seat) {
+                Ok(p) => self.pointer = Some(p),
+                Err(e) => tracing::debug!("no pointer for parallax: {e}"),
+            }
+        }
+    }
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Pointer {
+            if let Some(p) = self.pointer.take() {
+                p.release();
+            }
+        }
+    }
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+}
+
+impl PointerHandler for State {
+    fn pointer_frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_pointer::WlPointer,
+        events: &[PointerEvent],
+    ) {
+        let (w, h) = (self.logical.0.max(1) as f32, self.logical.1.max(1) as f32);
+        let mut redraw = false;
+        for e in events
+            .iter()
+            .filter(|e| &e.surface == self.layer.wl_surface())
+        {
+            let pos = match e.kind {
+                PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                    Some((e.position.0 as f32 / w, e.position.1 as f32 / h))
+                }
+                PointerEventKind::Leave { .. } => None,
+                _ => continue,
+            };
+            redraw |= self.app.pointer(ID, pos);
+        }
+        if redraw {
+            self.request_draw();
+        }
+    }
+}
+
 delegate_registry!(State);
 
 impl ProvidesRegistryState for State {
     fn registry(&mut self) -> &mut RegistryState {
         &mut self.registry
     }
-    registry_handlers![OutputState];
+    registry_handlers![OutputState, SeatState];
 }
 
 smithay_client_toolkit::delegate_dispatch2!(State);

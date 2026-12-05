@@ -41,6 +41,7 @@ impl Wallpaper {
         queue: &wgpu::Queue,
         format: wgpu::TextureFormat,
         image: &image::RgbaImage,
+        scene_layout: &wgpu::BindGroupLayout,
     ) -> Self {
         let image_size = image.dimensions();
         let texture = device.create_texture_with_data(
@@ -128,7 +129,7 @@ impl Wallpaper {
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("wallpaper"),
-            bind_group_layouts: &[Some(&layout)],
+            bind_group_layouts: &[Some(&layout), Some(scene_layout)],
             immediate_size: 0,
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -171,6 +172,7 @@ impl Wallpaper {
         queue: &wgpu::Queue,
         pass: &mut wgpu::RenderPass<'_>,
         target: (u32, u32),
+        scene: &wgpu::BindGroup,
     ) {
         if target != self.target_size {
             self.target_size = target;
@@ -179,6 +181,7 @@ impl Wallpaper {
         }
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_bind_group(1, scene, &[]);
         pass.draw(0..3, 0..1);
     }
 }
