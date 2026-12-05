@@ -29,4 +29,4 @@ Deferred items, by phase. Don't build these until their phase starts.
 - Agreed exception (2026-12-06), same reason as Phase 2. DirectML is compiled in for Windows but untested.
 - Depth generation takes 5–13 s per wallpaper on the ThinkPad CPU (Ryzen/Renoir), once; cached afterwards (~0.2 s).
 - Text position is fixed (centred, 70% height) until the Phase 4 anchor/height settings, so some wallpapers (e.g. a subject off to one side) can't show occlusion yet.
-- Idea (Najam, 2026-12-06): optional "ghost" style where text behind the subject stays faintly visible instead of fully hidden. Default stays all-or-nothing (feather 0.01); Overlay vs Scene mode is the hide/don't-hide toggle in Phase 4 settings.
+- Phase 4 settings: expose occlusion edge softness (`feather`) as a slider. 0.01 = hard cut, 0.04 = default (Najam prefers it), higher = see-through "ghost" look. Overlay vs Scene mode is the hide/don't-hide toggle.
