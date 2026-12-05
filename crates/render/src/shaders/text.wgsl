@@ -15,6 +15,19 @@ struct Instance {
 @group(0) @binding(1) var atlas: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
 
+struct SceneParams {
+    cover_scale: vec2<f32>,
+    cover_offset: vec2<f32>,
+    text_depth: f32,
+    feather: f32,
+    enabled: f32,
+    _pad: f32,
+};
+
+@group(1) @binding(0) var<uniform> scene: SceneParams;
+@group(1) @binding(1) var depth_map: texture_2d<f32>;
+@group(1) @binding(2) var depth_samp: sampler;
+
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -40,6 +53,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let d = textureSample(atlas, samp, in.uv).r;
     // Anti-alias over about one screen pixel, widened by softness for shadows/glow.
     let aa = max(fwidth(d) * 0.75, 0.0001) + in.softness;
-    let a = smoothstep(0.5 - aa, 0.5 + aa, d) * in.color.a;
+    var a = smoothstep(0.5 - aa, 0.5 + aa, d) * in.color.a;
+
+    // Scene mode: hide text where the wallpaper is nearer than the text.
+    let screen_uv = in.pos.xy / screen.size;
+    let image_uv = screen_uv * scene.cover_scale + scene.cover_offset;
+    let scene_depth = textureSample(depth_map, depth_samp, image_uv).r;
+    let hidden = smoothstep(scene.text_depth - scene.feather, scene.text_depth + scene.feather, scene_depth);
+    a = a * (1.0 - hidden * scene.enabled);
+
     return vec4<f32>(in.color.rgb * a, a);
 }

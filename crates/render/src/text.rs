@@ -58,7 +58,11 @@ pub(crate) struct Text {
 }
 
 impl Text {
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        scene_layout: &wgpu::BindGroupLayout,
+    ) -> Self {
         // The bundled font is known-good; a failure here is a build error, not a runtime one.
         #[allow(clippy::expect_used)]
         let mut font = FontRef::try_from_slice(FONT).expect("bundled font is valid");
@@ -95,7 +99,8 @@ impl Text {
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX,
+                    // Fragment too: it maps pixels to depth-map coordinates.
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -143,7 +148,7 @@ impl Text {
         let shader = device.create_shader_module(wgpu::include_wgsl!("shaders/text.wgsl"));
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("text"),
-            bind_group_layouts: &[Some(&layout)],
+            bind_group_layouts: &[Some(&layout), Some(scene_layout)],
             immediate_size: 0,
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -264,12 +269,13 @@ impl Text {
         &self.layouts[i].1
     }
 
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, scene: &wgpu::BindGroup) {
         if self.instance_count == 0 {
             return;
         }
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_bind_group(1, scene, &[]);
         pass.set_vertex_buffer(0, self.instances.slice(..));
         pass.draw(0..4, 0..self.instance_count);
     }

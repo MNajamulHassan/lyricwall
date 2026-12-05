@@ -25,6 +25,13 @@ async fn main() -> Result<()> {
         .init();
 
     let args = parse_args(std::env::args().skip(1))?;
+    if let Some(out) = &args.depth_map {
+        let path = args
+            .wallpaper
+            .as_deref()
+            .context("--depth-map needs --wallpaper")?;
+        return write_depth_map(path, out).await;
+    }
     if let Some(out) = &args.snapshot {
         let path = args
             .wallpaper
@@ -32,10 +39,28 @@ async fn main() -> Result<()> {
             .context("--snapshot needs --wallpaper")?;
         // shortcut: fixed snapshot size; take it from a flag if other sizes are needed.
         let image = lyricwall_render::load_image(path, 8192)?;
+        let depth = if args.scene {
+            Some(depth_for(path, print_status).await?)
+        } else {
+            None
+        };
         let debug = args.debug.then_some(
             "fps: 60\ntrack: Artist — Song  [spotify]\nlyrics: line 12/39\nplayer: Playing at 01:23.45  (reported 0.2s ago)\nclock: 01:23.65  (offset +0 ms)",
         );
-        lyricwall_render::snapshot(&image, args.text.as_deref(), debug, (1920, 1080), out).await?;
+        lyricwall_render::snapshot(
+            &image,
+            args.text.as_deref(),
+            debug,
+            depth.as_ref().map(|d| lyricwall_render::SnapshotDepth {
+                width: d.width,
+                height: d.height,
+                data: &d.data,
+                settings: args.scene_settings(),
+            }),
+            (1920, 1080),
+            out,
+        )
+        .await?;
         println!("wrote {}", out.display());
         return Ok(());
     }
@@ -219,6 +244,71 @@ fn fmt_time(d: Duration) -> String {
     format!("{:02}:{:02}.{:02}", s / 60, s % 60, d.subsec_millis() / 10)
 }
 
+fn cache_dir() -> Result<PathBuf> {
+    directories::ProjectDirs::from("", "", "lyricwall")
+        .map(|d| d.cache_dir().to_path_buf())
+        .context("could not determine the cache directory")
+}
+
+/// Depth map for `wallpaper`: from the cache, or by running the model (downloading it
+/// first if needed). `status` receives human-readable progress.
+async fn depth_for(
+    wallpaper: &std::path::Path,
+    mut status: impl FnMut(String),
+) -> Result<lyricwall_depth::DepthMap> {
+    let cached = lyricwall_depth::cache::cache_path(&cache_dir()?.join("depth"), wallpaper)?;
+    if let Some(depth) = lyricwall_depth::cache::load(&cached) {
+        tracing::info!("depth map from cache: {}", cached.display());
+        return Ok(depth);
+    }
+    let mut last = None;
+    let model = lyricwall_depth::model::ensure_model(&cache_dir()?.join("models"), |p| {
+        if let Some(total) = p.total.filter(|t| *t > 0) {
+            let pct = p.done * 100 / total;
+            if last != Some(pct) {
+                last = Some(pct);
+                status(format!("Downloading depth model {pct}%"));
+            }
+        }
+    })
+    .await?;
+    status("Generating depth map…".into());
+    let image = lyricwall_render::load_image(wallpaper, 8192)?;
+    let started = Instant::now();
+    let depth = tokio::task::spawn_blocking(move || -> Result<lyricwall_depth::DepthMap> {
+        let mut estimator = lyricwall_depth::DepthEstimator::new(&model)?;
+        tracing::info!("model loaded in {:.2}s", started.elapsed().as_secs_f32());
+        Ok(estimator.estimate(&image)?)
+    })
+    .await??;
+    tracing::info!(
+        "depth map {}x{} in {:.2}s total",
+        depth.width,
+        depth.height,
+        started.elapsed().as_secs_f32()
+    );
+    if let Err(e) = lyricwall_depth::cache::store(&cached, &depth) {
+        tracing::warn!("could not cache depth map: {e}");
+    }
+    Ok(depth)
+}
+
+fn print_status(msg: String) {
+    // Progress overwrites one terminal line; other messages get their own.
+    if msg.starts_with("Downloading") {
+        eprint!("\r{msg}");
+    } else {
+        eprintln!("\n{msg}");
+    }
+}
+
+async fn write_depth_map(wallpaper: &std::path::Path, out: &std::path::Path) -> Result<()> {
+    let depth = depth_for(wallpaper, print_status).await?;
+    depth.save_png(out)?;
+    println!("wrote {}", out.display());
+    Ok(())
+}
+
 /// Lets the tokio side change the wallpaper's lyric line and trigger a redraw.
 struct Screen {
     state: display::SharedState,
@@ -292,7 +382,7 @@ where
 }
 
 const USAGE: &str =
-    "usage: lyricwall [--offset-ms N] [--wallpaper PATH] [--snapshot OUT.png [--text LINE] [--debug]]";
+    "usage: lyricwall [--offset-ms N] [--wallpaper PATH] [--scene [--depth Z] [--feather F]] [--snapshot OUT.png [--text LINE] [--debug]] [--depth-map OUT.png]";
 
 #[derive(Debug, Default, PartialEq)]
 struct Args {
@@ -305,6 +395,34 @@ struct Args {
     text: Option<String>,
     /// Draw a sample debug overlay in the snapshot.
     debug: bool,
+    /// Generate the wallpaper's depth map, save it to this PNG and exit.
+    depth_map: Option<PathBuf>,
+    /// Scene mode: place lyrics inside the wallpaper using its depth map.
+    scene: bool,
+    /// Text depth, 0 (far) ..= 1 (near).
+    depth: Option<f32>,
+    /// Soft edge width in depth units.
+    feather: Option<f32>,
+}
+
+impl Args {
+    fn scene_settings(&self) -> lyricwall_render::SceneSettings {
+        let d = lyricwall_render::SceneSettings::default();
+        lyricwall_render::SceneSettings {
+            text_depth: self.depth.unwrap_or(d.text_depth),
+            feather: self.feather.unwrap_or(d.feather),
+        }
+    }
+}
+
+fn parse_unit(flag: &str, v: &str) -> Result<f32> {
+    let x: f32 = v
+        .parse()
+        .with_context(|| format!("invalid {flag} value: {v}"))?;
+    if !(0.0..=1.0).contains(&x) {
+        bail!("{flag} must be between 0 and 1, got {v}");
+    }
+    Ok(x)
 }
 
 /// Accepts `--flag VALUE` or `--flag=VALUE`.
@@ -332,6 +450,10 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args> {
             "--snapshot" => args.snapshot = Some(value()?.into()),
             "--text" => args.text = Some(value()?),
             "--debug" => args.debug = true,
+            "--depth-map" => args.depth_map = Some(value()?.into()),
+            "--scene" => args.scene = true,
+            "--depth" => args.depth = Some(parse_unit(&flag, &value()?)?),
+            "--feather" => args.feather = Some(parse_unit(&flag, &value()?)?),
             _ => bail!("unknown argument: {a}\n{USAGE}"),
         }
     }
@@ -366,5 +488,15 @@ mod tests {
         assert_eq!(a.wallpaper, Some(PathBuf::from("a b.png")));
         assert_eq!(a.snapshot, Some(PathBuf::from("out.png")));
         assert!(parse_args(args(&["--wallpaper"])).is_err());
+    }
+
+    #[test]
+    fn parses_scene_flags_and_rejects_out_of_range() {
+        let a = parse_args(args(&["--scene", "--depth", "0.7", "--feather=0.1"])).unwrap();
+        assert!(a.scene);
+        let s = a.scene_settings();
+        assert_eq!((s.text_depth, s.feather), (0.7, 0.1));
+        assert!(parse_args(args(&["--depth", "1.5"])).is_err());
+        assert!(parse_args(args(&["--feather", "-0.1"])).is_err());
     }
 }

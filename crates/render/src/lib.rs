@@ -1,11 +1,14 @@
 //! wgpu renderer: wallpaper and (later) lyrics text.
 
 mod atlas;
+mod scene;
 mod sdf;
 mod text;
 mod wallpaper;
 
 use lyricwall_core::anim::LineTransition;
+use scene::Scene;
+pub use scene::SceneSettings;
 use std::path::Path;
 use std::time::Instant;
 use text::Text;
@@ -88,6 +91,7 @@ pub fn load_image(path: &Path, max_size: u32) -> Result<image::RgbaImage, Render
 
 pub struct Renderer {
     wallpaper: Wallpaper,
+    scene: Scene,
     text: Text,
     lyric: LineTransition,
     debug: Option<String>,
@@ -95,9 +99,11 @@ pub struct Renderer {
 
 impl Renderer {
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, image: &image::RgbaImage) -> Self {
+        let scene = Scene::new(&gpu.device, &gpu.queue, image.dimensions());
         Self {
             wallpaper: Wallpaper::new(&gpu.device, &gpu.queue, format, image),
-            text: Text::new(&gpu.device, format),
+            text: Text::new(&gpu.device, format, &scene.layout),
+            scene,
             lyric: LineTransition::default(),
             debug: None,
         }
@@ -106,6 +112,16 @@ impl Renderer {
     /// The line to show from `now` on; `None` or blank fades the text out.
     pub fn set_lyric(&mut self, line: Option<&str>, now: Instant) {
         self.lyric.set(line, now);
+    }
+
+    /// Enables Scene mode with a depth map (0 = far, 65535 = near) for the wallpaper.
+    pub fn set_depth(&mut self, gpu: &Gpu, width: u32, height: u32, data: &[u16]) {
+        self.scene
+            .set_depth(&gpu.device, &gpu.queue, width, height, data);
+    }
+
+    pub fn set_scene_settings(&mut self, gpu: &Gpu, settings: SceneSettings) {
+        self.scene.set_settings(&gpu.queue, settings);
     }
 
     /// Debug overlay text (one item per line), or `None` to hide it.
@@ -123,6 +139,7 @@ impl Renderer {
         now: Instant,
     ) -> bool {
         let lines = self.lyric.visible(now);
+        self.scene.set_target(&gpu.queue, size);
         self.text
             .prepare(&gpu.device, &gpu.queue, &lines, self.debug.as_deref(), size);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -141,7 +158,7 @@ impl Renderer {
                 ..Default::default()
             });
             self.wallpaper.draw(&gpu.queue, &mut pass, size);
-            self.text.draw(&mut pass);
+            self.text.draw(&mut pass, &self.scene.bind_group);
         }
         gpu.queue.submit([encoder.finish()]);
         self.lyric.animating(now)
@@ -150,10 +167,19 @@ impl Renderer {
 
 /// Renders one frame offscreen at `size` and saves it as a PNG. Used to check visuals
 /// without a desktop surface.
+/// Depth map plus placement for a Scene-mode snapshot.
+pub struct SnapshotDepth<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub data: &'a [u16],
+    pub settings: SceneSettings,
+}
+
 pub async fn snapshot(
     image: &image::RgbaImage,
     lyric: Option<&str>,
     debug: Option<&str>,
+    depth: Option<SnapshotDepth<'_>>,
     size: (u32, u32),
     out: &Path,
 ) -> Result<(), RenderError> {
@@ -183,6 +209,10 @@ pub async fn snapshot(
     let now = Instant::now();
     renderer.set_lyric(lyric, now);
     renderer.set_debug(debug);
+    if let Some(d) = depth {
+        renderer.set_depth(&gpu, d.width, d.height, d.data);
+        renderer.set_scene_settings(&gpu, d.settings);
+    }
     renderer.draw(
         &gpu,
         &texture.create_view(&Default::default()),

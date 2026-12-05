@@ -24,3 +24,8 @@ Deferred items, by phase. Don't build these until their phase starts.
 - Wayland HiDPI: with fractional scaling (e.g. 125%) Hyprland reports buffer scale 2, so we render at 2x and the compositor downsamples. Use wp_fractional_scale_v1 + wp_viewporter (both in sctk's re-exported wayland-protocols) to render at exactly the physical size.
 - Text: the bundled Adwaita Sans covers Latin/Greek/Cyrillic only. Lyrics in CJK, Arabic, Devanagari etc. show missing-glyph boxes until font fallback (system fonts via fontdb or similar) is added. The glyph atlas (1024², ~250 glyphs) also clears itself when full, which CJK would hit constantly.
 - X11 host: tested only in a nested rootful Xwayland with no window manager, so the "desktop window stays below everything" behaviour (via _NET_WM_WINDOW_TYPE_DESKTOP) is unverified on a real X11 desktop. One window spans the whole root (all monitors) until per-monitor support in phase 6.
+
+## Phase 3 started before Phases 1–2 passed on Windows
+- Agreed exception (2026-12-06), same reason as Phase 2. DirectML is compiled in for Windows but untested.
+- Depth generation takes 5–13 s per wallpaper on the ThinkPad CPU (Ryzen/Renoir), once; cached afterwards (~0.2 s).
+- Text position is fixed (centred, 70% height) until the Phase 4 anchor/height settings, so some wallpapers (e.g. a subject off to one side) can't show occlusion yet.
