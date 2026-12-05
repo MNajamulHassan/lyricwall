@@ -29,6 +29,15 @@ struct SceneParams {
 @group(1) @binding(0) var<uniform> scene: SceneParams;
 @group(1) @binding(1) var depth_map: texture_2d<f32>;
 @group(1) @binding(2) var depth_samp: sampler;
+/// Blurred depth: drives the parallax shift only, so it never tears at outlines.
+@group(1) @binding(3) var depth_soft: texture_2d<f32>;
+
+/// Image uv the wallpaper shows at `base` after the parallax shift.
+/// Must match the other shader.
+fn shifted(base: vec2<f32>) -> vec2<f32> {
+    let d = textureSampleLevel(depth_soft, depth_samp, base, 0.0).r * scene.enabled;
+    return base + scene.parallax * d * scene.cover_scale;
+}
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -44,35 +53,6 @@ fn zoom(uv: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(0.5) + (uv - vec2<f32>(0.5)) / (1.0 + 2.0 * scene.strength);
 }
 
-/// Steep parallax: the image point shown at `base` is the frontmost surface whose own
-/// depth shift lands here. Marching near-to-far avoids the "doubled subject" a single
-/// lookup gives at depth edges. Must match the other shader.
-fn parallax_uv(base: vec2<f32>) -> vec2<f32> {
-    let off = scene.parallax * scene.cover_scale;
-    if scene.enabled < 0.5 || (off.x == 0.0 && off.y == 0.0) {
-        return base;
-    }
-    let steps = 16;
-    var miss = 1.0;
-    for (var i = 0; i < steps; i++) {
-        let t = 1.0 - f32(i) / f32(steps - 1);
-        if textureSampleLevel(depth_map, depth_samp, base + off * t, 0.0).r >= t {
-            // Refine between the last miss and this hit so edges don't staircase.
-            var hit = t;
-            for (var k = 0; k < 5; k++) {
-                let m = 0.5 * (hit + miss);
-                if textureSampleLevel(depth_map, depth_samp, base + off * m, 0.0).r >= m {
-                    hit = m;
-                } else {
-                    miss = m;
-                }
-            }
-            return base + off * hit;
-        }
-        miss = t;
-    }
-    return base;
-}
 
 @vertex
 fn vs_main(@builtin(vertex_index) i: u32, inst: Instance) -> VsOut {
@@ -100,7 +80,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Scene mode: hide text where the wallpaper is nearer than the text.
     let screen_uv = zoom(in.pos.xy / screen.size);
     // Depth of whatever the wallpaper actually shows at this pixel, parallax included.
-    let image_uv = parallax_uv(screen_uv * scene.cover_scale + scene.cover_offset);
+    let image_uv = shifted(screen_uv * scene.cover_scale + scene.cover_offset);
     let scene_depth = textureSampleLevel(depth_map, depth_samp, image_uv, 0.0).r;
     let hidden = smoothstep(scene.text_depth - scene.feather, scene.text_depth + scene.feather, scene_depth);
     a = a * (1.0 - hidden * scene.enabled * (1.0 - in.overlay));

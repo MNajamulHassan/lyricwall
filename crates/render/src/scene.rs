@@ -86,6 +86,17 @@ impl Scene {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                // Blurred depth, used only to compute the parallax shift.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let params = device.create_buffer(&wgpu::BufferDescriptor {
@@ -104,7 +115,7 @@ impl Scene {
         });
         // Until a depth map arrives: a 1x1 "far" texture, so nothing is hidden.
         let flat = depth_texture(device, queue, 1, 1, &[0]);
-        let bind_group = bind(device, &layout, &params, &flat, &sampler);
+        let bind_group = bind(device, &layout, &params, &flat, &flat, &sampler);
         let scene = Self {
             layout,
             bind_group,
@@ -130,8 +141,20 @@ impl Scene {
         data: &[u16],
     ) {
         let bytes: Vec<u8> = data.iter().map(|v| (v >> 8) as u8).collect();
-        let texture = depth_texture(device, queue, width, height, &bytes);
-        self.bind_group = bind(device, &self.layout, &self.params, &texture, &self.sampler);
+        let sharp = depth_texture(device, queue, width, height, &bytes);
+        // A hard depth step makes the shift jump at a subject's outline, which tears or
+        // doubles it. Shifting by blurred depth bends the image smoothly instead.
+        let radius = ((width as f32 * BLUR_PER_1024 / 1024.0).round() as usize).max(1);
+        let soft_bytes = blur(width as usize, height as usize, &bytes, radius);
+        let soft = depth_texture(device, queue, width, height, &soft_bytes);
+        self.bind_group = bind(
+            device,
+            &self.layout,
+            &self.params,
+            &sharp,
+            &soft,
+            &self.sampler,
+        );
         self.enabled = true;
         self.write(queue);
     }
@@ -223,10 +246,12 @@ fn bind(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     params: &wgpu::Buffer,
-    texture: &wgpu::Texture,
+    sharp: &wgpu::Texture,
+    soft: &wgpu::Texture,
     sampler: &wgpu::Sampler,
 ) -> wgpu::BindGroup {
-    let view = texture.create_view(&Default::default());
+    let view = sharp.create_view(&Default::default());
+    let soft_view = soft.create_view(&Default::default());
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("scene"),
         layout,
@@ -243,6 +268,73 @@ fn bind(
                 binding: 2,
                 resource: wgpu::BindingResource::Sampler(sampler),
             },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(&soft_view),
+            },
         ],
     })
+}
+
+/// Blur radius in texels for a 1024-wide depth map. The shift must change by less than
+/// one texel per texel or the image folds (doubles); this keeps that true up to
+/// parallax ~0.04.
+const BLUR_PER_1024: f32 = 8.0;
+
+/// Three box-blur passes (≈ Gaussian, sigma ≈ `radius`), edges clamped.
+pub(crate) fn blur(w: usize, h: usize, src: &[u8], radius: usize) -> Vec<u8> {
+    let mut a = src.to_vec();
+    let mut b = vec![0u8; a.len()];
+    for _ in 0..3 {
+        for y in 0..h {
+            box_line(&a, &mut b, y * w, 1, w, radius);
+        }
+        for x in 0..w {
+            box_line(&b, &mut a, x, w, h, radius);
+        }
+    }
+    a
+}
+
+/// Running-sum box filter along one row or column of `n` samples.
+fn box_line(src: &[u8], dst: &mut [u8], start: usize, stride: usize, n: usize, radius: usize) {
+    if n == 0 {
+        return;
+    }
+    let last = n as isize - 1;
+    let at = |i: isize| u32::from(src[start + i.clamp(0, last) as usize * stride]);
+    let r = radius as isize;
+    let div = (2 * r + 1) as u32;
+    let mut sum: u32 = (-r..=r).map(at).sum();
+    for i in 0..n as isize {
+        dst[start + i as usize * stride] = ((sum + div / 2) / div) as u8;
+        sum = sum + at(i + r + 1) - at(i - r);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blur_keeps_flat_images_flat() {
+        assert_eq!(blur(5, 4, &[77; 20], 2), vec![77; 20]);
+    }
+
+    #[test]
+    fn blur_turns_a_step_into_a_monotonic_ramp() {
+        // 40 px row: 0 on the left half, 255 on the right.
+        let row: Vec<u8> = (0..40).map(|x| if x < 20 { 0 } else { 255 }).collect();
+        let out = blur(40, 1, &row, 4);
+        assert!(out.windows(2).all(|p| p[0] <= p[1]), "{out:?}");
+        assert_eq!((out[0], out[39]), (0, 255));
+        // The jump is spread out: no neighbouring pair differs by more than a fraction of it.
+        let max_step = out.windows(2).map(|p| p[1] - p[0]).max().unwrap_or(0);
+        assert!(max_step < 64, "max step {max_step}");
+    }
+
+    #[test]
+    fn blur_handles_tiny_images() {
+        assert_eq!(blur(1, 1, &[9], 8), vec![9]);
+    }
 }
