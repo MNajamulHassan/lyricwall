@@ -13,7 +13,7 @@ Deferred items, by phase. Don't build these until their phase starts.
 - Hide lyrics while paused (setting).
 
 ## Firefox MPRIS quirk (Phase 1, Linux)
-- Firefox reports a useless `Position` while playing, so `mpris::keep_trusted_position` ignores it and relies on track start, `Seeked` signals and the paused position. Known gap: if the engine starts mid-song in Firefox, the position is wrong until the first pause or seek.
+- Firefox reports a useless `Position` while playing, so `mpris::keep_trusted_position` ignores it and relies on track start, `Seeked` signals and the paused position. When a Firefox track is first seen playing, the backend sends `Seek(0)` (no audible change) and Firefox answers with a `Seeked` signal carrying the real position.
 
 ## Phase 2 started before Phase 1 passed on Windows
 - Agreed exception (2026-12-05): the Omen is unavailable, so Phase 2 is being built on Linux while `linux/smtc` waits for Windows testing. Phase 2 acceptance still needs Windows (WorkerW host).
