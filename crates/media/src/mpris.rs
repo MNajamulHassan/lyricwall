@@ -44,6 +44,7 @@ impl MediaSource for Mpris {
         let (tx, rx) = watch::channel(None);
         tokio::spawn(async move {
             let mut current: Option<String> = None;
+            let mut last_probe: Option<Instant> = None;
             let mut tick = tokio::time::interval(POLL);
             loop {
                 tokio::select! {
@@ -58,11 +59,12 @@ impl MediaSource for Mpris {
                         let mut probe = false;
                         if let Some(np) = snap.as_mut() {
                             let prev = tx.borrow();
-                            probe = needs_position_probe(prev.as_ref(), np);
+                            probe = needs_position_probe(prev.as_ref(), np, last_probe);
                             keep_trusted_position(prev.as_ref(), np);
                         }
                         if probe {
                             if let Some(name) = current.as_deref() {
+                                last_probe = Some(Instant::now());
                                 probe_position(&conn, name).await;
                             }
                         }
@@ -152,12 +154,16 @@ async fn player_props(conn: &Connection, name: &str) -> zbus::Result<Props> {
     Ok(proxy.get_all(iface).await?)
 }
 
-/// Firefox only reveals the real position through `Seeked`, so when we first see one of
-/// its tracks playing we ask for it (see [`probe_position`]).
-fn needs_position_probe(prev: Option<&NowPlaying>, np: &NowPlaying) -> bool {
+/// How often to re-ask Firefox for its position while it plays. Firefox keeps saying
+/// "Playing" while YouTube buffers, so without this the clock runs ahead of a stall.
+const REPROBE: Duration = Duration::from_secs(5);
+
+/// Firefox only reveals the real position through `Seeked`, so we ask for it (see
+/// [`probe_position`]) when one of its tracks starts playing and every [`REPROBE`] after.
+fn needs_position_probe(prev: Option<&NowPlaying>, np: &NowPlaying, last: Option<Instant>) -> bool {
     np.track.source_app.starts_with("firefox")
         && np.state == PlaybackState::Playing
-        && prev.is_none_or(|p| p.track != np.track)
+        && (prev.is_none_or(|p| p.track != np.track) || last.is_none_or(|t| t.elapsed() >= REPROBE))
 }
 
 /// Seeks by 0 µs. Playback doesn't move, but Firefox answers with a `Seeked` signal
@@ -329,21 +335,30 @@ mod tests {
     }
 
     #[test]
-    fn probes_firefox_once_per_new_playing_track() {
+    fn probes_firefox_on_new_track_and_periodically() {
         let t0 = Instant::now();
         let ff = |title, state| snap("firefox.instance_1", title, state, 0, t0);
-        assert!(needs_position_probe(None, &ff("x", Playing)));
+        let just_now = Some(Instant::now());
+        let long_ago = Instant::now().checked_sub(REPROBE * 2);
+        assert!(needs_position_probe(None, &ff("x", Playing), None));
         assert!(needs_position_probe(
             Some(&ff("x", Playing)),
-            &ff("y", Playing)
+            &ff("y", Playing),
+            just_now
         ));
         assert!(!needs_position_probe(
             Some(&ff("x", Playing)),
-            &ff("x", Playing)
+            &ff("x", Playing),
+            just_now
         ));
-        assert!(!needs_position_probe(None, &ff("x", Paused)));
+        assert!(needs_position_probe(
+            Some(&ff("x", Playing)),
+            &ff("x", Playing),
+            long_ago
+        ));
+        assert!(!needs_position_probe(None, &ff("x", Paused), None));
         let spotify = snap("spotify", "x", Playing, 0, t0);
-        assert!(!needs_position_probe(None, &spotify));
+        assert!(!needs_position_probe(None, &spotify, None));
     }
 
     #[test]
