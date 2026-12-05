@@ -130,13 +130,14 @@ impl HostApp for Display {
                 return false;
             }
         };
+        let now = std::time::Instant::now();
         if let Ok(line) = self.lyric.lock() {
-            renderer.set_lyric(line.as_deref());
+            renderer.set_lyric(line.as_deref(), now);
         }
         let view = frame.texture.create_view(&Default::default());
-        renderer.draw(gpu, &view, (t.config.width, t.config.height));
+        let animating = renderer.draw(gpu, &view, (t.config.width, t.config.height), now);
         gpu.queue.present(frame);
-        false
+        animating
     }
 
     fn should_quit(&self) -> bool {

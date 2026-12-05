@@ -5,7 +5,9 @@ mod sdf;
 mod text;
 mod wallpaper;
 
+use lyricwall_core::anim::LineTransition;
 use std::path::Path;
+use std::time::Instant;
 use text::Text;
 use wallpaper::Wallpaper;
 
@@ -87,7 +89,7 @@ pub fn load_image(path: &Path, max_size: u32) -> Result<image::RgbaImage, Render
 pub struct Renderer {
     wallpaper: Wallpaper,
     text: Text,
-    lyric: Option<String>,
+    lyric: LineTransition,
 }
 
 impl Renderer {
@@ -95,19 +97,26 @@ impl Renderer {
         Self {
             wallpaper: Wallpaper::new(&gpu.device, &gpu.queue, format, image),
             text: Text::new(&gpu.device, format),
-            lyric: None,
+            lyric: LineTransition::default(),
         }
     }
 
-    /// The line to show; `None` or blank hides the text.
-    pub fn set_lyric(&mut self, line: Option<&str>) {
-        self.lyric = line.filter(|l| !l.trim().is_empty()).map(String::from);
+    /// The line to show from `now` on; `None` or blank fades the text out.
+    pub fn set_lyric(&mut self, line: Option<&str>, now: Instant) {
+        self.lyric.set(line, now);
     }
 
-    /// Draws one frame into `target`, which is `size` pixels.
-    pub fn draw(&mut self, gpu: &Gpu, target: &wgpu::TextureView, size: (u32, u32)) {
-        self.text
-            .prepare(&gpu.device, &gpu.queue, self.lyric.as_deref(), size);
+    /// Draws the frame for time `now` into `target` (`size` pixels). Returns true while
+    /// an animation is running and another frame should follow.
+    pub fn draw(
+        &mut self,
+        gpu: &Gpu,
+        target: &wgpu::TextureView,
+        size: (u32, u32),
+        now: Instant,
+    ) -> bool {
+        let lines = self.lyric.visible(now);
+        self.text.prepare(&gpu.device, &gpu.queue, &lines, size);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -127,6 +136,7 @@ impl Renderer {
             self.text.draw(&mut pass);
         }
         gpu.queue.submit([encoder.finish()]);
+        self.lyric.animating(now)
     }
 }
 
@@ -160,8 +170,15 @@ pub async fn snapshot(
         texture_binding_view_dimension: None,
     });
     let mut renderer = Renderer::new(&gpu, format, image);
-    renderer.set_lyric(lyric);
-    renderer.draw(&gpu, &texture.create_view(&Default::default()), size);
+    // Draw as if the fade-in had already finished.
+    let now = Instant::now();
+    renderer.set_lyric(lyric, now);
+    renderer.draw(
+        &gpu,
+        &texture.create_view(&Default::default()),
+        size,
+        now + lyricwall_core::anim::FADE,
+    );
 
     // Rows in a texture-to-buffer copy must be 256-byte aligned.
     let unpadded = size.0 * 4;

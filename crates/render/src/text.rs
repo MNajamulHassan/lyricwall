@@ -49,8 +49,9 @@ pub(crate) struct Text {
     pipeline: wgpu::RenderPipeline,
     instances: wgpu::Buffer,
     instance_count: u32,
-    /// What the current instances were built for.
-    laid_out: Option<(String, (u32, u32))>,
+    /// Laid-out quads per line at `screen_size`, at full opacity.
+    layouts: Vec<(String, Vec<Instance>)>,
+    screen_size: (u32, u32),
 }
 
 impl Text {
@@ -188,7 +189,8 @@ impl Text {
             pipeline,
             instances,
             instance_count: 0,
-            laid_out: None,
+            layouts: Vec::new(),
+            screen_size: (0, 0),
         }
     }
 
@@ -201,31 +203,33 @@ impl Text {
         })
     }
 
-    /// Rebuilds glyph instances if the text or surface size changed. Call before the pass.
+    /// Uploads instances for `lines` (text, opacity). Call before the render pass.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        text: Option<&str>,
+        lines: &[(&str, f32)],
         size: (u32, u32),
     ) {
-        let key = text.map(|t| (t.to_string(), size));
-        if key == self.laid_out {
-            return;
+        if self.screen_size != size {
+            self.screen_size = size;
+            self.layouts.clear();
+            queue.write_buffer(
+                &self.screen,
+                0,
+                bytemuck::cast_slice(&[size.0 as f32, size.1 as f32]),
+            );
         }
-        self.laid_out = key;
-        queue.write_buffer(
-            &self.screen,
-            0,
-            bytemuck::cast_slice(&[size.0 as f32, size.1 as f32]),
-        );
-
-        let mut instances = match text {
-            Some(t) => self.layout(queue, t, size),
-            None => Vec::new(),
-        };
+        let mut instances = Vec::new();
+        for &(text, alpha) in lines {
+            let start = instances.len();
+            instances.extend_from_slice(self.cached_layout(queue, text, size));
+            for inst in &mut instances[start..] {
+                inst.color[3] *= alpha;
+            }
+        }
+        self.instance_count = instances.len() as u32;
         if instances.is_empty() {
-            self.instance_count = 0;
             return;
         }
         let capacity = self.instances.size() as usize / std::mem::size_of::<Instance>();
@@ -233,8 +237,22 @@ impl Text {
             self.instances = Self::instance_buffer(device, instances.len().next_power_of_two());
         }
         queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&instances));
-        self.instance_count = instances.len() as u32;
-        instances.clear();
+    }
+
+    fn cached_layout(&mut self, queue: &wgpu::Queue, text: &str, size: (u32, u32)) -> &[Instance] {
+        let i = match self.layouts.iter().position(|(t, _)| t == text) {
+            Some(i) => i,
+            None => {
+                let laid = self.layout(queue, text, size);
+                // Only the fading-out and fading-in lines are ever needed.
+                if self.layouts.len() >= 4 {
+                    self.layouts.remove(0);
+                }
+                self.layouts.push((text.to_string(), laid));
+                self.layouts.len() - 1
+            }
+        };
+        &self.layouts[i].1
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
@@ -346,7 +364,7 @@ impl Text {
                 tracing::debug!("glyph atlas full, clearing");
                 self.packer.clear();
                 self.glyphs.clear();
-                self.laid_out = None;
+                self.layouts.clear();
                 self.packer.alloc(w, h)?
             }
         };
