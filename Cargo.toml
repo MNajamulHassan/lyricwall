@@ -11,6 +11,8 @@ repository = "https://github.com/MNajamulHassan/lyricwall"
 lyricwall-core = { path = "crates/core" }
 lyricwall-media = { path = "crates/media" }
 lyricwall-lyrics = { path = "crates/lyrics" }
+lyricwall-render = { path = "crates/render" }
+lyricwall-host = { path = "crates/host" }
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -22,3 +24,11 @@ reqwest = { version = "0.13", features = ["json", "query"] }
 directories = "6.0"
 zbus = { version = "6.5", default-features = false, features = ["tokio", "proxy"] }
 futures-util = { version = "0.3", default-features = false }
+wgpu = "31"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+ab_glyph = "0.2"
+bytemuck = { version = "1", features = ["derive"] }
+raw-window-handle = "0.6"
+smithay-client-toolkit = "0.21"
+wayland-client = "0.31"
+x11rb = "0.14"

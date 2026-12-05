@@ -4,6 +4,7 @@ use anyhow::{bail, Context, Result};
 use lyricwall_core::{clock::SyncClock, title, NowPlaying, PlaybackState, Track};
 use lyricwall_lyrics::{LyricsService, Outcome};
 use lyricwall_media::{MediaSource, PlatformSource};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -19,7 +20,19 @@ async fn main() -> Result<()> {
         .with_writer(std::io::stderr)
         .init();
 
-    let offset_ms = parse_offset(std::env::args().skip(1))?;
+    let args = parse_args(std::env::args().skip(1))?;
+    if let Some(out) = &args.snapshot {
+        let path = args
+            .wallpaper
+            .as_deref()
+            .context("--snapshot needs --wallpaper")?;
+        // shortcut: fixed snapshot size; take it from a flag if other sizes are needed.
+        let image = lyricwall_render::load_image(path, 8192)?;
+        lyricwall_render::snapshot(&image, (1920, 1080), out).await?;
+        println!("wrote {}", out.display());
+        return Ok(());
+    }
+    let offset_ms = args.offset_ms;
     let service = Arc::new(LyricsService::new()?);
     tracing::info!("local .lrc overrides: {}", service.local_dir().display());
     let mut media = PlatformSource::default()
@@ -104,20 +117,44 @@ fn fmt_time(d: Duration) -> String {
     format!("{:02}:{:02}.{:02}", s / 60, s % 60, d.subsec_millis() / 10)
 }
 
-/// Accepts `--offset-ms N` or `--offset-ms=N`. Positive shows lyrics earlier.
-fn parse_offset(mut args: impl Iterator<Item = String>) -> Result<i64> {
-    let mut offset = 0;
-    while let Some(a) = args.next() {
-        let value = match a.strip_prefix("--offset-ms") {
-            Some("") => args.next().context("--offset-ms needs a value")?,
-            Some(v) if v.starts_with('=') => v[1..].to_string(),
-            _ => bail!("unknown argument: {a}\nusage: lyricwall [--offset-ms N]"),
+const USAGE: &str = "usage: lyricwall [--offset-ms N] [--wallpaper PATH] [--snapshot OUT.png]";
+
+#[derive(Debug, Default, PartialEq)]
+struct Args {
+    /// Positive shows lyrics earlier.
+    offset_ms: i64,
+    wallpaper: Option<PathBuf>,
+    /// Render one frame to this PNG and exit.
+    snapshot: Option<PathBuf>,
+}
+
+/// Accepts `--flag VALUE` or `--flag=VALUE`.
+fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args> {
+    let mut args = Args::default();
+    while let Some(a) = it.next() {
+        let (flag, inline) = match a.split_once('=') {
+            Some((f, v)) => (f.to_string(), Some(v.to_string())),
+            None => (a.clone(), None),
         };
-        offset = value
-            .parse()
-            .with_context(|| format!("invalid --offset-ms value: {value}"))?;
+        let mut value = || -> Result<String> {
+            inline
+                .clone()
+                .or_else(|| it.next())
+                .with_context(|| format!("{flag} needs a value\n{USAGE}"))
+        };
+        match flag.as_str() {
+            "--offset-ms" => {
+                let v = value()?;
+                args.offset_ms = v
+                    .parse()
+                    .with_context(|| format!("invalid --offset-ms value: {v}"))?;
+            }
+            "--wallpaper" => args.wallpaper = Some(value()?.into()),
+            "--snapshot" => args.snapshot = Some(value()?.into()),
+            _ => bail!("unknown argument: {a}\n{USAGE}"),
+        }
     }
-    Ok(offset)
+    Ok(args)
 }
 
 #[cfg(test)]
@@ -133,10 +170,20 @@ mod tests {
 
     #[test]
     fn parses_offset_forms() {
-        assert_eq!(parse_offset(args(&[])).unwrap(), 0);
-        assert_eq!(parse_offset(args(&["--offset-ms", "-250"])).unwrap(), -250);
-        assert_eq!(parse_offset(args(&["--offset-ms=300"])).unwrap(), 300);
-        assert!(parse_offset(args(&["--offset-ms"])).is_err());
-        assert!(parse_offset(args(&["--bogus"])).is_err());
+        let offset = |a: &[&str]| parse_args(args(a)).map(|a| a.offset_ms);
+        assert_eq!(offset(&[]).unwrap(), 0);
+        assert_eq!(offset(&["--offset-ms", "-250"]).unwrap(), -250);
+        assert_eq!(offset(&["--offset-ms=300"]).unwrap(), 300);
+        assert!(offset(&["--offset-ms"]).is_err());
+        assert!(offset(&["--offset-ms", "x"]).is_err());
+        assert!(offset(&["--bogus"]).is_err());
+    }
+
+    #[test]
+    fn parses_paths() {
+        let a = parse_args(args(&["--wallpaper", "a b.png", "--snapshot=out.png"])).unwrap();
+        assert_eq!(a.wallpaper, Some(PathBuf::from("a b.png")));
+        assert_eq!(a.snapshot, Some(PathBuf::from("out.png")));
+        assert!(parse_args(args(&["--wallpaper"])).is_err());
     }
 }

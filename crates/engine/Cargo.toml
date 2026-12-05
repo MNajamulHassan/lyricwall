@@ -9,6 +9,7 @@ repository.workspace = true
 lyricwall-core.workspace = true
 lyricwall-media.workspace = true
 lyricwall-lyrics.workspace = true
+lyricwall-render.workspace = true
 tokio.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
