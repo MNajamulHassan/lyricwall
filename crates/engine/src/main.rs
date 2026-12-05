@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 const TICK: Duration = Duration::from_millis(50);
+/// Debug overlay refresh: every 5 ticks = 4 times a second.
+const DEBUG_EVERY_TICKS: u64 = 5;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -30,7 +32,10 @@ async fn main() -> Result<()> {
             .context("--snapshot needs --wallpaper")?;
         // shortcut: fixed snapshot size; take it from a flag if other sizes are needed.
         let image = lyricwall_render::load_image(path, 8192)?;
-        lyricwall_render::snapshot(&image, args.text.as_deref(), (1920, 1080), out).await?;
+        let debug = args.debug.then_some(
+            "fps: 60\ntrack: Artist — Song  [spotify]\nlyrics: line 12/39\nplayer: Playing at 01:23.45  (reported 0.2s ago)\nclock: 01:23.65  (offset +0 ms)",
+        );
+        lyricwall_render::snapshot(&image, args.text.as_deref(), debug, (1920, 1080), out).await?;
         println!("wrote {}", out.display());
         return Ok(());
     }
@@ -55,6 +60,10 @@ async fn main() -> Result<()> {
     let mut printed: Option<usize> = None;
     let mut playing = false;
     let mut tick = tokio::time::interval(TICK);
+    let mut toggle = debug_toggle()?;
+    let mut debug_on = false;
+    let mut last_np: Option<NowPlaying> = None;
+    let mut ticks: u64 = 0;
 
     loop {
         tokio::select! {
@@ -70,6 +79,7 @@ async fn main() -> Result<()> {
                     continue;
                 };
                 clock.update(&np);
+                last_np = Some(np.clone());
                 playing = np.state == PlaybackState::Playing;
                 if !same_track(raw_track.as_ref(), &np.track) {
                     let t = title::clean(&np.track);
@@ -100,7 +110,19 @@ async fn main() -> Result<()> {
                 }
                 lyrics = Some(outcome);
             }
+            () = toggled(&mut toggle) => {
+                debug_on = !debug_on;
+                tracing::info!("debug overlay {}", if debug_on { "on" } else { "off" });
+                if !debug_on {
+                    Screen::debug(&screen, None);
+                }
+            }
             _ = tick.tick() => {
+                ticks += 1;
+                if debug_on && ticks.is_multiple_of(DEBUG_EVERY_TICKS) {
+                    let text = debug_text(last_np.as_ref(), cleaned.as_ref(), lyrics.as_ref(), printed, &clock);
+                    Screen::debug(&screen, Some(text));
+                }
                 let (true, Some(Outcome::Synced(l))) = (playing, &lyrics) else { continue };
                 let Some(pos) = clock.position(Instant::now()) else { continue };
                 let idx = l.line_at(pos);
@@ -118,6 +140,76 @@ async fn main() -> Result<()> {
     }
 }
 
+#[cfg(unix)]
+type Toggle = tokio::signal::unix::Signal;
+#[cfg(not(unix))]
+type Toggle = ();
+
+/// SIGUSR1 toggles the debug overlay (bind `pkill -USR1 -x lyricwall` to a key).
+// shortcut: Windows has no SIGUSR1; it gets a real global hotkey with the WorkerW host.
+fn debug_toggle() -> Result<Toggle> {
+    #[cfg(unix)]
+    return tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1())
+        .context("listening for SIGUSR1");
+    #[cfg(not(unix))]
+    return Ok(());
+}
+
+#[allow(clippy::unused_async)]
+async fn toggled(_t: &mut Toggle) {
+    #[cfg(unix)]
+    if _t.recv().await.is_some() {
+        return;
+    }
+    std::future::pending::<()>().await;
+}
+
+fn debug_text(
+    np: Option<&NowPlaying>,
+    track: Option<&Track>,
+    lyrics: Option<&Outcome>,
+    line: Option<usize>,
+    clock: &SyncClock,
+) -> String {
+    let now = Instant::now();
+    let mut out = Vec::new();
+    match track {
+        Some(t) => out.push(format!(
+            "track: {} — {}  [{}]",
+            t.artist, t.title, t.source_app
+        )),
+        None => out.push("track: none".into()),
+    }
+    let lyrics_desc = match lyrics {
+        Some(Outcome::Synced(l)) => {
+            let at = line.map_or("-".into(), |i| (i + 1).to_string());
+            format!("line {at}/{}", l.lines.len())
+        }
+        Some(Outcome::Instrumental) => "instrumental".into(),
+        Some(Outcome::NotFound) => "no synced lyrics".into(),
+        None => "loading…".into(),
+    };
+    out.push(format!("lyrics: {lyrics_desc}"));
+    if let Some(np) = np {
+        let age = now.saturating_duration_since(np.position_at);
+        out.push(format!(
+            "player: {:?} at {}  (reported {:.1}s ago)",
+            np.state,
+            fmt_time(np.position),
+            age.as_secs_f32()
+        ));
+    }
+    match clock.position(now) {
+        Some(p) => out.push(format!(
+            "clock: {}  (offset {:+} ms)",
+            fmt_time(p),
+            clock.offset_ms
+        )),
+        None => out.push("clock: -".into()),
+    }
+    out.join("\n")
+}
+
 fn same_track(a: Option<&Track>, b: &Track) -> bool {
     a.is_some_and(|a| a.title == b.title && a.artist == b.artist && a.source_app == b.source_app)
 }
@@ -129,20 +221,37 @@ fn fmt_time(d: Duration) -> String {
 
 /// Lets the tokio side change the wallpaper's lyric line and trigger a redraw.
 struct Screen {
-    lyric: display::SharedLyric,
+    state: display::SharedState,
     waker: lyricwall_host::Waker,
 }
 
 impl Screen {
     fn show(screen: &Option<Screen>, line: Option<&str>) {
+        Self::update(screen, |s| {
+            let changed = s.lyric.as_deref() != line;
+            s.lyric = line.map(String::from);
+            changed
+        });
+    }
+
+    fn debug(screen: &Option<Screen>, text: Option<String>) {
+        Self::update(screen, |s| {
+            let changed = s.debug != text;
+            s.debug = text;
+            changed
+        });
+    }
+
+    /// Applies `f`; redraws only if it reports a change.
+    fn update(screen: &Option<Screen>, f: impl FnOnce(&mut display::ScreenState) -> bool) {
         let Some(s) = screen else { return };
-        if let Ok(mut current) = s.lyric.lock() {
-            if current.as_deref() == line {
-                return;
-            }
-            *current = line.map(String::from);
+        let changed = match s.state.lock() {
+            Ok(mut state) => f(&mut state),
+            Err(_) => false,
+        };
+        if changed {
+            s.waker.wake();
         }
-        s.waker.wake();
     }
 }
 
@@ -154,8 +263,8 @@ fn start_display(path: &std::path::Path) -> Result<Screen> {
     let host = lyricwall_host::wayland::WaylandHost::connect(lyricwall_host::Layer::Background)
         .context("connecting to the Wayland compositor")?;
     let waker = host.waker();
-    let lyric = display::SharedLyric::default();
-    let app = display::Display::new(tokio::runtime::Handle::current(), image, lyric.clone());
+    let state = display::SharedState::default();
+    let app = display::Display::new(tokio::runtime::Handle::current(), image, state.clone());
     std::thread::Builder::new()
         .name("display".into())
         .spawn(move || {
@@ -166,11 +275,11 @@ fn start_display(path: &std::path::Path) -> Result<Screen> {
             tracing::error!("wallpaper surface stopped, exiting");
             std::process::exit(1);
         })?;
-    Ok(Screen { lyric, waker })
+    Ok(Screen { state, waker })
 }
 
 const USAGE: &str =
-    "usage: lyricwall [--offset-ms N] [--wallpaper PATH] [--snapshot OUT.png [--text LINE]]";
+    "usage: lyricwall [--offset-ms N] [--wallpaper PATH] [--snapshot OUT.png [--text LINE] [--debug]]";
 
 #[derive(Debug, Default, PartialEq)]
 struct Args {
@@ -181,6 +290,8 @@ struct Args {
     snapshot: Option<PathBuf>,
     /// Lyric line to draw in the snapshot.
     text: Option<String>,
+    /// Draw a sample debug overlay in the snapshot.
+    debug: bool,
 }
 
 /// Accepts `--flag VALUE` or `--flag=VALUE`.
@@ -207,6 +318,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args> {
             "--wallpaper" => args.wallpaper = Some(value()?.into()),
             "--snapshot" => args.snapshot = Some(value()?.into()),
             "--text" => args.text = Some(value()?),
+            "--debug" => args.debug = true,
             _ => bail!("unknown argument: {a}\n{USAGE}"),
         }
     }

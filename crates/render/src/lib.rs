@@ -90,6 +90,7 @@ pub struct Renderer {
     wallpaper: Wallpaper,
     text: Text,
     lyric: LineTransition,
+    debug: Option<String>,
 }
 
 impl Renderer {
@@ -98,12 +99,18 @@ impl Renderer {
             wallpaper: Wallpaper::new(&gpu.device, &gpu.queue, format, image),
             text: Text::new(&gpu.device, format),
             lyric: LineTransition::default(),
+            debug: None,
         }
     }
 
     /// The line to show from `now` on; `None` or blank fades the text out.
     pub fn set_lyric(&mut self, line: Option<&str>, now: Instant) {
         self.lyric.set(line, now);
+    }
+
+    /// Debug overlay text (one item per line), or `None` to hide it.
+    pub fn set_debug(&mut self, text: Option<&str>) {
+        self.debug = text.map(String::from);
     }
 
     /// Draws the frame for time `now` into `target` (`size` pixels). Returns true while
@@ -116,7 +123,8 @@ impl Renderer {
         now: Instant,
     ) -> bool {
         let lines = self.lyric.visible(now);
-        self.text.prepare(&gpu.device, &gpu.queue, &lines, size);
+        self.text
+            .prepare(&gpu.device, &gpu.queue, &lines, self.debug.as_deref(), size);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -145,6 +153,7 @@ impl Renderer {
 pub async fn snapshot(
     image: &image::RgbaImage,
     lyric: Option<&str>,
+    debug: Option<&str>,
     size: (u32, u32),
     out: &Path,
 ) -> Result<(), RenderError> {
@@ -173,6 +182,7 @@ pub async fn snapshot(
     // Draw as if the fade-in had already finished.
     let now = Instant::now();
     renderer.set_lyric(lyric, now);
+    renderer.set_debug(debug);
     renderer.draw(
         &gpu,
         &texture.create_view(&Default::default()),

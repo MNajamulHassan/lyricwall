@@ -5,8 +5,15 @@ use lyricwall_host::{HostApp, RawTarget, SurfaceId};
 use lyricwall_render::{Gpu, Renderer};
 use std::sync::{Arc, Mutex};
 
-/// The line the wallpaper should show. Written by the engine, read on each draw.
-pub type SharedLyric = Arc<Mutex<Option<String>>>;
+/// What the wallpaper should show. Written by the engine, read on each draw.
+#[derive(Debug, Default)]
+pub struct ScreenState {
+    pub lyric: Option<String>,
+    /// Debug overlay text; `None` hides it. The display adds its own FPS line.
+    pub debug: Option<String>,
+}
+
+pub type SharedState = Arc<Mutex<ScreenState>>;
 
 struct Target {
     surface: wgpu::Surface<'static>,
@@ -20,12 +27,14 @@ pub struct Display {
     renderer: Option<Renderer>,
     // shortcut: one surface; multi-monitor (phase 6) turns this into a map by SurfaceId.
     target: Option<Target>,
-    lyric: SharedLyric,
+    lyric: SharedState,
+    /// Draw times in the last second, for the debug overlay's FPS.
+    frames: std::collections::VecDeque<std::time::Instant>,
     failed: bool,
 }
 
 impl Display {
-    pub fn new(rt: tokio::runtime::Handle, image: image::RgbaImage, lyric: SharedLyric) -> Self {
+    pub fn new(rt: tokio::runtime::Handle, image: image::RgbaImage, lyric: SharedState) -> Self {
         Self {
             rt,
             image,
@@ -33,6 +42,7 @@ impl Display {
             renderer: None,
             target: None,
             lyric,
+            frames: Default::default(),
             failed: false,
         }
     }
@@ -131,8 +141,21 @@ impl HostApp for Display {
             }
         };
         let now = std::time::Instant::now();
-        if let Ok(line) = self.lyric.lock() {
-            renderer.set_lyric(line.as_deref(), now);
+        self.frames.push_back(now);
+        while self
+            .frames
+            .front()
+            .is_some_and(|t| now.duration_since(*t).as_secs_f32() > 1.0)
+        {
+            self.frames.pop_front();
+        }
+        if let Ok(state) = self.lyric.lock() {
+            renderer.set_lyric(state.lyric.as_deref(), now);
+            let debug = state
+                .debug
+                .as_ref()
+                .map(|d| format!("fps: {}\n{d}", self.frames.len()));
+            renderer.set_debug(debug.as_deref());
         }
         let view = frame.texture.create_view(&Default::default());
         let animating = renderer.draw(gpu, &view, (t.config.width, t.config.height), now);

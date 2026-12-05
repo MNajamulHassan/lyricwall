@@ -13,7 +13,7 @@ lyricwall-media = { path = "crates/media" }
 lyricwall-lyrics = { path = "crates/lyrics" }
 lyricwall-render = { path = "crates/render" }
 lyricwall-host = { path = "crates/host" }
-tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "signal"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"

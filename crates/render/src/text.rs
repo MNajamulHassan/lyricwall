@@ -21,6 +21,9 @@ const SIZE_OF_HEIGHT: f32 = 0.045;
 const ANCHOR_Y: f32 = 0.70;
 const MAX_WIDTH: f32 = 0.80;
 const LINE_SPACING: f32 = 1.15;
+const DEBUG_SIZE_OF_HEIGHT: f32 = 0.018;
+/// Below Omarchy/waybar-style top bars, which our full-screen surface sits under.
+const DEBUG_TOP: f32 = 0.05;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -209,6 +212,7 @@ impl Text {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         lines: &[(&str, f32)],
+        debug: Option<&str>,
         size: (u32, u32),
     ) {
         if self.screen_size != size {
@@ -227,6 +231,11 @@ impl Text {
             for inst in &mut instances[start..] {
                 inst.color[3] *= alpha;
             }
+        }
+        if let Some(d) = debug {
+            // Changes on every refresh, so it isn't cached.
+            let quads = self.layout_debug(queue, d, size);
+            instances.extend(quads);
         }
         self.instance_count = instances.len() as u32;
         if instances.is_empty() {
@@ -265,24 +274,71 @@ impl Text {
         pass.draw(0..4, 0..self.instance_count);
     }
 
+    /// Lyric line: wrapped and centred around `ANCHOR_Y`.
     fn layout(&mut self, queue: &wgpu::Queue, text: &str, size: (u32, u32)) -> Vec<Instance> {
         let (w, h) = (size.0 as f32, size.1 as f32);
         let font_px = (h * SIZE_OF_HEIGHT).max(8.0);
         // FontRef is a cheap handle; cloning frees `self` for the glyph cache below.
         let font = self.font.clone();
         let scaled = font.as_scaled(PxScale::from(font_px));
-        let measure = |s: &str| line_width(&scaled, s);
-        let lines = lyricwall_core::layout::wrap(text, w * MAX_WIDTH, measure);
+        let lines = lyricwall_core::layout::wrap(text, w * MAX_WIDTH, |s| line_width(&scaled, s));
         let line_height = (scaled.height() + scaled.line_gap()) * LINE_SPACING;
-        let block_height = line_height * lines.len() as f32;
-        let mut baseline = h * ANCHOR_Y - block_height / 2.0 + scaled.ascent();
+        let first_baseline =
+            h * ANCHOR_Y - line_height * lines.len() as f32 / 2.0 + scaled.ascent();
+        self.place(
+            queue,
+            &font,
+            &lines,
+            font_px,
+            None,
+            first_baseline,
+            line_height,
+            w,
+        )
+    }
 
+    /// Debug overlay: small, left-aligned, one line per `\n`, below the top bar area.
+    fn layout_debug(&mut self, queue: &wgpu::Queue, text: &str, size: (u32, u32)) -> Vec<Instance> {
+        let (w, h) = (size.0 as f32, size.1 as f32);
+        let font_px = (h * DEBUG_SIZE_OF_HEIGHT).max(10.0);
+        let font = self.font.clone();
+        let scaled = font.as_scaled(PxScale::from(font_px));
+        let lines: Vec<String> = text.lines().map(String::from).collect();
+        let line_height = (scaled.height() + scaled.line_gap()) * LINE_SPACING;
+        let first_baseline = h * DEBUG_TOP + scaled.ascent();
+        self.place(
+            queue,
+            &font,
+            &lines,
+            font_px,
+            Some(font_px),
+            first_baseline,
+            line_height,
+            w,
+        )
+    }
+
+    /// Glyph quads for `lines`, centred horizontally or starting at `left` (pixels).
+    #[allow(clippy::too_many_arguments)]
+    fn place(
+        &mut self,
+        queue: &wgpu::Queue,
+        font: &FontRef<'static>,
+        lines: &[String],
+        font_px: f32,
+        left: Option<f32>,
+        first_baseline: f32,
+        line_height: f32,
+        width: f32,
+    ) -> Vec<Instance> {
+        let scaled = font.as_scaled(PxScale::from(font_px));
         let s = font_px / SDF_PX;
         let shadow_offset = font_px * 0.05;
         let mut text_quads = Vec::new();
         let mut shadow_quads = Vec::new();
-        for line in &lines {
-            let mut x = (w - line_width(&scaled, line)) / 2.0;
+        let mut baseline = first_baseline;
+        for line in lines {
+            let mut x = left.unwrap_or_else(|| (width - line_width(&scaled, line)) / 2.0);
             let mut prev: Option<GlyphId> = None;
             for c in line.chars() {
                 let id = font.glyph_id(c);
