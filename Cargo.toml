@@ -29,6 +29,9 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 ab_glyph = "0.2"
 bytemuck = { version = "1", features = ["derive"] }
 raw-window-handle = "0.6"
-smithay-client-toolkit = "0.21"
-wayland-client = "0.31"
+smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop", "system"] }
 x11rb = "0.14"
+
+# Image decoding and wgpu are very slow unoptimised; keep our own crates fast to rebuild.
+[profile.dev.package."*"]
+opt-level = 2

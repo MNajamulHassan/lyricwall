@@ -17,3 +17,4 @@ Deferred items, by phase. Don't build these until their phase starts.
 
 ## Phase 2 started before Phase 1 passed on Windows
 - Agreed exception (2026-12-05): the Omen is unavailable, so Phase 2 is being built on Linux while `linux/smtc` waits for Windows testing. Phase 2 acceptance still needs Windows (WorkerW host).
+- Wayland HiDPI: with fractional scaling (e.g. 125%) Hyprland reports buffer scale 2, so we render at 2x and the compositor downsamples. Use wp_fractional_scale_v1 + wp_viewporter (both in sctk's re-exported wayland-protocols) to render at exactly the physical size.

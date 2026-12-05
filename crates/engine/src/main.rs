@@ -1,5 +1,7 @@
 //! Phase 1 engine: prints the current lyric line in sync with the playing song.
 
+mod display;
+
 use anyhow::{bail, Context, Result};
 use lyricwall_core::{clock::SyncClock, title, NowPlaying, PlaybackState, Track};
 use lyricwall_lyrics::{LyricsService, Outcome};
@@ -32,6 +34,10 @@ async fn main() -> Result<()> {
         println!("wrote {}", out.display());
         return Ok(());
     }
+    let _waker = match &args.wallpaper {
+        Some(path) => Some(start_display(path)?),
+        None => None,
+    };
     let offset_ms = args.offset_ms;
     let service = Arc::new(LyricsService::new()?);
     tracing::info!("local .lrc overrides: {}", service.local_dir().display());
@@ -115,6 +121,28 @@ fn same_track(a: Option<&Track>, b: &Track) -> bool {
 fn fmt_time(d: Duration) -> String {
     let s = d.as_secs();
     format!("{:02}:{:02}.{:02}", s / 60, s % 60, d.subsec_millis() / 10)
+}
+
+/// Starts the wallpaper on its own thread. Returns the handle used to request redraws.
+fn start_display(path: &std::path::Path) -> Result<lyricwall_host::Waker> {
+    use lyricwall_host::DesktopHost;
+    // shortcut: 8192 px is safe on desktop GPUs; query the real limit if a GPU rejects it.
+    let image = lyricwall_render::load_image(path, 8192)?;
+    let host = lyricwall_host::wayland::WaylandHost::connect(lyricwall_host::Layer::Background)
+        .context("connecting to the Wayland compositor")?;
+    let waker = host.waker();
+    let app = display::Display::new(tokio::runtime::Handle::current(), image);
+    std::thread::Builder::new()
+        .name("display".into())
+        .spawn(move || {
+            if let Err(e) = host.run(Box::new(app)) {
+                tracing::error!("{e}");
+            }
+            // Without the wallpaper there's nothing to show; don't keep running silently.
+            tracing::error!("wallpaper surface stopped, exiting");
+            std::process::exit(1);
+        })?;
+    Ok(waker)
 }
 
 const USAGE: &str = "usage: lyricwall [--offset-ms N] [--wallpaper PATH] [--snapshot OUT.png]";
