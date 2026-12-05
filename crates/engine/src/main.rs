@@ -400,7 +400,7 @@ fn start_display(path: &std::path::Path, scene: lyricwall_render::SceneSettings)
         state.clone(),
         scene,
     );
-    let waker = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+    let waker = if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
         let host = WaylandHost::connect(Layer::Background)
             .context("connecting to the Wayland compositor")?;
         spawn_host(host, app)?
