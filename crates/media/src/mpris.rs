@@ -55,16 +55,8 @@ impl MediaSource for Mpris {
                                 continue;
                             }
                         };
-                        let mut probe = false;
                         if let Some(np) = snap.as_mut() {
-                            let prev = tx.borrow();
-                            probe = needs_position_probe(prev.as_ref(), np);
-                            keep_trusted_position(prev.as_ref(), np);
-                        }
-                        if probe {
-                            if let Some(name) = current.as_deref() {
-                                probe_position(&conn, name).await;
-                            }
+                            keep_trusted_position(tx.borrow().as_ref(), np);
                         }
                         tx.send_if_modified(|old| {
                             if *old == snap {
@@ -152,35 +144,12 @@ async fn player_props(conn: &Connection, name: &str) -> zbus::Result<Props> {
     Ok(proxy.get_all(iface).await?)
 }
 
-/// Firefox only reveals the real position through `Seeked`, so when we first see one of
-/// its tracks playing we ask for it (see [`probe_position`]).
-fn needs_position_probe(prev: Option<&NowPlaying>, np: &NowPlaying) -> bool {
-    np.track.source_app.starts_with("firefox")
-        && np.state == PlaybackState::Playing
-        && prev.is_none_or(|p| p.track != np.track)
-}
-
-/// Seeks by 0 µs. Playback doesn't move, but Firefox answers with a `Seeked` signal
-/// carrying the true position, which the signal handler then applies.
-async fn probe_position(conn: &Connection, name: &str) {
-    let result = conn
-        .call_method(
-            Some(name),
-            OBJECT_PATH,
-            Some(PLAYER_IFACE),
-            "Seek",
-            &(0i64,),
-        )
-        .await;
-    if let Err(e) = result {
-        tracing::debug!("position probe on {name} failed: {e}");
-    }
-}
-
 /// Firefox reports a meaningless `Position` while playing (mostly 0, sometimes stale
 /// values) but a correct one while paused, and sends correct `Seeked` signals. So while a
 /// Firefox track keeps playing, ignore the polled position and keep the last trusted
 /// anchor: track start, last seek, or the position it was paused at.
+// shortcut: if the engine starts mid-song in Firefox, the position is unknown until the
+// first pause or seek; there's nothing better to read from Firefox.
 fn keep_trusted_position(prev: Option<&NowPlaying>, np: &mut NowPlaying) {
     let Some(prev) = prev else { return };
     if !np.track.source_app.starts_with("firefox")
@@ -326,24 +295,6 @@ mod tests {
         );
         keep_trusted_position(Some(&prev), &mut np);
         assert_eq!(np, prev);
-    }
-
-    #[test]
-    fn probes_firefox_once_per_new_playing_track() {
-        let t0 = Instant::now();
-        let ff = |title, state| snap("firefox.instance_1", title, state, 0, t0);
-        assert!(needs_position_probe(None, &ff("x", Playing)));
-        assert!(needs_position_probe(
-            Some(&ff("x", Playing)),
-            &ff("y", Playing)
-        ));
-        assert!(!needs_position_probe(
-            Some(&ff("x", Playing)),
-            &ff("x", Playing)
-        ));
-        assert!(!needs_position_probe(None, &ff("x", Paused)));
-        let spotify = snap("spotify", "x", Playing, 0, t0);
-        assert!(!needs_position_probe(None, &spotify));
     }
 
     #[test]
