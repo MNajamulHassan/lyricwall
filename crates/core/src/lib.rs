@@ -4,6 +4,7 @@ pub mod anim;
 pub mod clock;
 pub mod layout;
 pub mod lrc;
+pub mod parallax;
 pub mod title;
 
 use std::time::{Duration, Instant};

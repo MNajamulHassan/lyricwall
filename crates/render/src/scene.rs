@@ -18,7 +18,7 @@ impl Default for SceneSettings {
     fn default() -> Self {
         Self {
             text_depth: 0.5,
-            feather: 0.04,
+            feather: 0.01,
         }
     }
 }
