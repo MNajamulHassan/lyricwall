@@ -24,6 +24,8 @@ const LINE_SPACING: f32 = 1.15;
 const DEBUG_SIZE_OF_HEIGHT: f32 = 0.018;
 /// Below Omarchy/waybar-style top bars, which our full-screen surface sits under.
 const DEBUG_TOP: f32 = 0.05;
+/// Baseline of the status line (depth model progress), as a fraction of height.
+const STATUS_Y: f32 = 0.94;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -218,6 +220,7 @@ impl Text {
         queue: &wgpu::Queue,
         lines: &[(&str, f32)],
         debug: Option<&str>,
+        status: Option<&str>,
         size: (u32, u32),
     ) {
         if self.screen_size != size {
@@ -237,10 +240,19 @@ impl Text {
                 inst.color[3] *= alpha;
             }
         }
+        // Debug and status text change often, so they aren't cached, and they always
+        // draw on top of the scene (params[1] = 1 skips the depth test).
+        let start = instances.len();
         if let Some(d) = debug {
-            // Changes on every refresh, so it isn't cached.
-            let quads = self.layout_debug(queue, d, size);
+            let quads = self.layout_small(queue, d, size, Some(DEBUG_TOP));
             instances.extend(quads);
+        }
+        if let Some(st) = status {
+            let quads = self.layout_small(queue, st, size, None);
+            instances.extend(quads);
+        }
+        for inst in &mut instances[start..] {
+            inst.params[1] = 1.0;
         }
         self.instance_count = instances.len() as u32;
         if instances.is_empty() {
@@ -303,21 +315,31 @@ impl Text {
         )
     }
 
-    /// Debug overlay: small, left-aligned, one line per `\n`, below the top bar area.
-    fn layout_debug(&mut self, queue: &wgpu::Queue, text: &str, size: (u32, u32)) -> Vec<Instance> {
+    /// Small text, one line per `\n`: left-aligned from `top` (fraction of height) for the
+    /// debug overlay, or centred near the bottom for the status line when `top` is None.
+    fn layout_small(
+        &mut self,
+        queue: &wgpu::Queue,
+        text: &str,
+        size: (u32, u32),
+        top: Option<f32>,
+    ) -> Vec<Instance> {
         let (w, h) = (size.0 as f32, size.1 as f32);
         let font_px = (h * DEBUG_SIZE_OF_HEIGHT).max(10.0);
         let font = self.font.clone();
         let scaled = font.as_scaled(PxScale::from(font_px));
         let lines: Vec<String> = text.lines().map(String::from).collect();
         let line_height = (scaled.height() + scaled.line_gap()) * LINE_SPACING;
-        let first_baseline = h * DEBUG_TOP + scaled.ascent();
+        let first_baseline = match top {
+            Some(t) => h * t + scaled.ascent(),
+            None => h * STATUS_Y - line_height * (lines.len() as f32 - 1.0),
+        };
         self.place(
             queue,
             &font,
             &lines,
             font_px,
-            Some(font_px),
+            top.map(|_| font_px),
             first_baseline,
             line_height,
             w,

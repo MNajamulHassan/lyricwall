@@ -8,7 +8,7 @@ struct Instance {
     @location(0) rect: vec4<f32>,   // x, y, w, h in pixels (top-left origin)
     @location(1) uv: vec4<f32>,     // u0, v0, u1, v1
     @location(2) color: vec4<f32>,  // straight (non-premultiplied) RGBA
-    @location(3) params: vec4<f32>, // x: softness in SDF units (0 = crisp text)
+    @location(3) params: vec4<f32>, // x: softness in SDF units (0 = crisp text), y: 1 = overlay (never hidden by the scene)
 };
 
 @group(0) @binding(0) var<uniform> screen: Screen;
@@ -33,6 +33,7 @@ struct VsOut {
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
     @location(2) softness: f32,
+    @location(3) overlay: f32,
 };
 
 @vertex
@@ -45,6 +46,7 @@ fn vs_main(@builtin(vertex_index) i: u32, inst: Instance) -> VsOut {
     out.uv = mix(inst.uv.xy, inst.uv.zw, corner);
     out.color = inst.color;
     out.softness = inst.params.x;
+    out.overlay = inst.params.y;
     return out;
 }
 
@@ -60,7 +62,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let image_uv = screen_uv * scene.cover_scale + scene.cover_offset;
     let scene_depth = textureSample(depth_map, depth_samp, image_uv).r;
     let hidden = smoothstep(scene.text_depth - scene.feather, scene.text_depth + scene.feather, scene_depth);
-    a = a * (1.0 - hidden * scene.enabled);
+    a = a * (1.0 - hidden * scene.enabled * (1.0 - in.overlay));
 
     return vec4<f32>(in.color.rgb * a, a);
 }

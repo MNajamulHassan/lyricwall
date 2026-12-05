@@ -65,9 +65,12 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     let screen = match &args.wallpaper {
-        Some(path) => Some(start_display(path)?),
+        Some(path) => Some(start_display(path, args.scene_settings())?),
         None => None,
     };
+    if let (true, Some(path)) = (args.scene, &args.wallpaper) {
+        start_scene(path.clone(), screen.clone());
+    }
     let offset_ms = args.offset_ms;
     let service = Arc::new(LyricsService::new()?);
     tracing::info!("local .lrc overrides: {}", service.local_dir().display());
@@ -293,6 +296,30 @@ async fn depth_for(
     Ok(depth)
 }
 
+/// Loads or generates the depth map in the background, showing progress on the
+/// wallpaper; lyrics stay flat until it's ready.
+fn start_scene(wallpaper: PathBuf, screen: Option<Screen>) {
+    tokio::spawn(async move {
+        let progress = |msg: String| {
+            print_status(msg.clone());
+            Screen::status(&screen, Some(msg));
+        };
+        match depth_for(&wallpaper, progress).await {
+            Ok(depth) => {
+                tracing::info!("Scene mode ready");
+                Screen::depth(&screen, depth);
+                Screen::status(&screen, None);
+            }
+            Err(e) => {
+                tracing::error!("Scene mode unavailable: {e:#}");
+                Screen::status(&screen, Some(format!("Scene mode unavailable: {e}")));
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                Screen::status(&screen, None);
+            }
+        }
+    });
+}
+
 fn print_status(msg: String) {
     // Progress overwrites one terminal line; other messages get their own.
     if msg.starts_with("Downloading") {
@@ -310,6 +337,7 @@ async fn write_depth_map(wallpaper: &std::path::Path, out: &std::path::Path) -> 
 }
 
 /// Lets the tokio side change the wallpaper's lyric line and trigger a redraw.
+#[derive(Clone)]
 struct Screen {
     state: display::SharedState,
     waker: lyricwall_host::Waker,
@@ -321,6 +349,21 @@ impl Screen {
             let changed = s.lyric.as_deref() != line;
             s.lyric = line.map(String::from);
             changed
+        });
+    }
+
+    fn status(screen: &Option<Screen>, text: Option<String>) {
+        Self::update(screen, |s| {
+            let changed = s.status != text;
+            s.status = text;
+            changed
+        });
+    }
+
+    fn depth(screen: &Option<Screen>, depth: lyricwall_depth::DepthMap) {
+        Self::update(screen, |s| {
+            s.depth = Some(std::sync::Arc::new(depth));
+            true
         });
     }
 
@@ -346,12 +389,17 @@ impl Screen {
 }
 
 /// Starts the wallpaper on its own thread, on Wayland if available, else X11.
-fn start_display(path: &std::path::Path) -> Result<Screen> {
+fn start_display(path: &std::path::Path, scene: lyricwall_render::SceneSettings) -> Result<Screen> {
     use lyricwall_host::{wayland::WaylandHost, x11::X11Host, Layer};
     // shortcut: 8192 px is safe on desktop GPUs; query the real limit if a GPU rejects it.
     let image = lyricwall_render::load_image(path, 8192)?;
     let state = display::SharedState::default();
-    let app = display::Display::new(tokio::runtime::Handle::current(), image, state.clone());
+    let app = display::Display::new(
+        tokio::runtime::Handle::current(),
+        image,
+        state.clone(),
+        scene,
+    );
     let waker = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         let host = WaylandHost::connect(Layer::Background)
             .context("connecting to the Wayland compositor")?;

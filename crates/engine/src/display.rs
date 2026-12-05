@@ -11,6 +11,10 @@ pub struct ScreenState {
     pub lyric: Option<String>,
     /// Debug overlay text; `None` hides it. The display adds its own FPS line.
     pub debug: Option<String>,
+    /// Status line near the bottom (depth model progress, errors).
+    pub status: Option<String>,
+    /// Scene mode depth map, once ready.
+    pub depth: Option<Arc<lyricwall_depth::DepthMap>>,
 }
 
 pub type SharedState = Arc<Mutex<ScreenState>>;
@@ -30,11 +34,19 @@ pub struct Display {
     lyric: SharedState,
     /// Draw times in the last second, for the debug overlay's FPS.
     frames: std::collections::VecDeque<std::time::Instant>,
+    scene: lyricwall_render::SceneSettings,
+    /// The depth map currently on the GPU, to notice when a new one arrives.
+    uploaded_depth: Option<Arc<lyricwall_depth::DepthMap>>,
     failed: bool,
 }
 
 impl Display {
-    pub fn new(rt: tokio::runtime::Handle, image: image::RgbaImage, lyric: SharedState) -> Self {
+    pub fn new(
+        rt: tokio::runtime::Handle,
+        image: image::RgbaImage,
+        lyric: SharedState,
+        scene: lyricwall_render::SceneSettings,
+    ) -> Self {
         Self {
             rt,
             image,
@@ -43,6 +55,8 @@ impl Display {
             target: None,
             lyric,
             frames: Default::default(),
+            scene,
+            uploaded_depth: None,
             failed: false,
         }
     }
@@ -156,6 +170,18 @@ impl HostApp for Display {
                 .as_ref()
                 .map(|d| format!("fps: {}\n{d}", self.frames.len()));
             renderer.set_debug(debug.as_deref());
+            renderer.set_status(state.status.as_deref());
+            if let Some(depth) = &state.depth {
+                let fresh = self
+                    .uploaded_depth
+                    .as_ref()
+                    .is_none_or(|d| !Arc::ptr_eq(d, depth));
+                if fresh {
+                    renderer.set_depth(gpu, depth.width, depth.height, &depth.data);
+                    renderer.set_scene_settings(gpu, self.scene);
+                    self.uploaded_depth = Some(depth.clone());
+                }
+            }
         }
         let view = frame.texture.create_view(&Default::default());
         let animating = renderer.draw(gpu, &view, (t.config.width, t.config.height), now);

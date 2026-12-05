@@ -95,6 +95,7 @@ pub struct Renderer {
     text: Text,
     lyric: LineTransition,
     debug: Option<String>,
+    status: Option<String>,
 }
 
 impl Renderer {
@@ -106,6 +107,7 @@ impl Renderer {
             scene,
             lyric: LineTransition::default(),
             debug: None,
+            status: None,
         }
     }
 
@@ -124,6 +126,11 @@ impl Renderer {
         self.scene.set_settings(&gpu.queue, settings);
     }
 
+    /// Small status line near the bottom (e.g. depth model progress), or `None`.
+    pub fn set_status(&mut self, text: Option<&str>) {
+        self.status = text.map(String::from);
+    }
+
     /// Debug overlay text (one item per line), or `None` to hide it.
     pub fn set_debug(&mut self, text: Option<&str>) {
         self.debug = text.map(String::from);
@@ -140,8 +147,14 @@ impl Renderer {
     ) -> bool {
         let lines = self.lyric.visible(now);
         self.scene.set_target(&gpu.queue, size);
-        self.text
-            .prepare(&gpu.device, &gpu.queue, &lines, self.debug.as_deref(), size);
+        self.text.prepare(
+            &gpu.device,
+            &gpu.queue,
+            &lines,
+            self.debug.as_deref(),
+            self.status.as_deref(),
+            size,
+        );
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
