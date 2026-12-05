@@ -30,6 +30,36 @@ fn zoom(uv: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(0.5) + (uv - vec2<f32>(0.5)) / (1.0 + 2.0 * scene.strength);
 }
 
+/// Steep parallax: the image point shown at `base` is the frontmost surface whose own
+/// depth shift lands here. Marching near-to-far avoids the "doubled subject" a single
+/// lookup gives at depth edges. Must match the other shader.
+fn parallax_uv(base: vec2<f32>) -> vec2<f32> {
+    let off = scene.parallax * scene.cover_scale;
+    if scene.enabled < 0.5 || (off.x == 0.0 && off.y == 0.0) {
+        return base;
+    }
+    let steps = 16;
+    var miss = 1.0;
+    for (var i = 0; i < steps; i++) {
+        let t = 1.0 - f32(i) / f32(steps - 1);
+        if textureSampleLevel(depth_map, depth_samp, base + off * t, 0.0).r >= t {
+            // Refine between the last miss and this hit so edges don't staircase.
+            var hit = t;
+            for (var k = 0; k < 5; k++) {
+                let m = 0.5 * (hit + miss);
+                if textureSampleLevel(depth_map, depth_samp, base + off * m, 0.0).r >= m {
+                    hit = m;
+                } else {
+                    miss = m;
+                }
+            }
+            return base + off * hit;
+        }
+        miss = t;
+    }
+    return base;
+}
+
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -47,9 +77,7 @@ fn vs_main(@builtin(vertex_index) i: u32) -> VsOut {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    var uv = zoom(in.uv) * params.scale + params.offset;
     // Depth parallax: nearer pixels shift further with the mouse.
-    let d = textureSample(depth_map, depth_samp, uv).r * scene.enabled;
-    uv = uv + scene.parallax * d * params.scale;
+    let uv = parallax_uv(zoom(in.uv) * params.scale + params.offset);
     return textureSample(tex, samp, uv);
 }
