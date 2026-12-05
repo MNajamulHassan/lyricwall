@@ -30,11 +30,11 @@ async fn main() -> Result<()> {
             .context("--snapshot needs --wallpaper")?;
         // shortcut: fixed snapshot size; take it from a flag if other sizes are needed.
         let image = lyricwall_render::load_image(path, 8192)?;
-        lyricwall_render::snapshot(&image, (1920, 1080), out).await?;
+        lyricwall_render::snapshot(&image, args.text.as_deref(), (1920, 1080), out).await?;
         println!("wrote {}", out.display());
         return Ok(());
     }
-    let _waker = match &args.wallpaper {
+    let screen = match &args.wallpaper {
         Some(path) => Some(start_display(path)?),
         None => None,
     };
@@ -66,6 +66,7 @@ async fn main() -> Result<()> {
                 let Some(np) = snap else {
                     clock.clear();
                     playing = false;
+                    Screen::show(&screen, None);
                     continue;
                 };
                 clock.update(&np);
@@ -77,6 +78,7 @@ async fn main() -> Result<()> {
                     cleaned = Some(t.clone());
                     lyrics = None;
                     printed = None;
+                    Screen::show(&screen, None);
                     let (svc, tx) = (service.clone(), lyrics_tx.clone());
                     tokio::spawn(async move {
                         match svc.fetch(&t).await {
@@ -104,7 +106,9 @@ async fn main() -> Result<()> {
                 let idx = l.line_at(pos);
                 if idx != printed {
                     printed = idx;
-                    if let Some(line) = idx.and_then(|i| l.lines.get(i)) {
+                    let line = idx.and_then(|i| l.lines.get(i));
+                    Screen::show(&screen, line.map(|l| l.text.as_str()));
+                    if let Some(line) = line {
                         let text = if line.text.is_empty() { "…" } else { &line.text };
                         println!("[{}] {text}", fmt_time(line.start));
                     }
@@ -123,15 +127,35 @@ fn fmt_time(d: Duration) -> String {
     format!("{:02}:{:02}.{:02}", s / 60, s % 60, d.subsec_millis() / 10)
 }
 
-/// Starts the wallpaper on its own thread. Returns the handle used to request redraws.
-fn start_display(path: &std::path::Path) -> Result<lyricwall_host::Waker> {
+/// Lets the tokio side change the wallpaper's lyric line and trigger a redraw.
+struct Screen {
+    lyric: display::SharedLyric,
+    waker: lyricwall_host::Waker,
+}
+
+impl Screen {
+    fn show(screen: &Option<Screen>, line: Option<&str>) {
+        let Some(s) = screen else { return };
+        if let Ok(mut current) = s.lyric.lock() {
+            if current.as_deref() == line {
+                return;
+            }
+            *current = line.map(String::from);
+        }
+        s.waker.wake();
+    }
+}
+
+/// Starts the wallpaper on its own thread.
+fn start_display(path: &std::path::Path) -> Result<Screen> {
     use lyricwall_host::DesktopHost;
     // shortcut: 8192 px is safe on desktop GPUs; query the real limit if a GPU rejects it.
     let image = lyricwall_render::load_image(path, 8192)?;
     let host = lyricwall_host::wayland::WaylandHost::connect(lyricwall_host::Layer::Background)
         .context("connecting to the Wayland compositor")?;
     let waker = host.waker();
-    let app = display::Display::new(tokio::runtime::Handle::current(), image);
+    let lyric = display::SharedLyric::default();
+    let app = display::Display::new(tokio::runtime::Handle::current(), image, lyric.clone());
     std::thread::Builder::new()
         .name("display".into())
         .spawn(move || {
@@ -142,10 +166,11 @@ fn start_display(path: &std::path::Path) -> Result<lyricwall_host::Waker> {
             tracing::error!("wallpaper surface stopped, exiting");
             std::process::exit(1);
         })?;
-    Ok(waker)
+    Ok(Screen { lyric, waker })
 }
 
-const USAGE: &str = "usage: lyricwall [--offset-ms N] [--wallpaper PATH] [--snapshot OUT.png]";
+const USAGE: &str =
+    "usage: lyricwall [--offset-ms N] [--wallpaper PATH] [--snapshot OUT.png [--text LINE]]";
 
 #[derive(Debug, Default, PartialEq)]
 struct Args {
@@ -154,6 +179,8 @@ struct Args {
     wallpaper: Option<PathBuf>,
     /// Render one frame to this PNG and exit.
     snapshot: Option<PathBuf>,
+    /// Lyric line to draw in the snapshot.
+    text: Option<String>,
 }
 
 /// Accepts `--flag VALUE` or `--flag=VALUE`.
@@ -179,6 +206,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args> {
             }
             "--wallpaper" => args.wallpaper = Some(value()?.into()),
             "--snapshot" => args.snapshot = Some(value()?.into()),
+            "--text" => args.text = Some(value()?),
             _ => bail!("unknown argument: {a}\n{USAGE}"),
         }
     }

@@ -1,6 +1,7 @@
 //! Pure, platform-independent logic shared by every lyricwall crate.
 
 pub mod clock;
+pub mod layout;
 pub mod lrc;
 pub mod title;
 

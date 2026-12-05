@@ -6,8 +6,10 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+lyricwall-core.workspace = true
 wgpu.workspace = true
 image.workspace = true
 bytemuck.workspace = true
+ab_glyph.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

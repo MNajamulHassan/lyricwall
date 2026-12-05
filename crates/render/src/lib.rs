@@ -1,8 +1,12 @@
 //! wgpu renderer: wallpaper and (later) lyrics text.
 
+mod atlas;
+mod sdf;
+mod text;
 mod wallpaper;
 
 use std::path::Path;
+use text::Text;
 use wallpaper::Wallpaper;
 
 #[derive(Debug, thiserror::Error)]
@@ -82,17 +86,28 @@ pub fn load_image(path: &Path, max_size: u32) -> Result<image::RgbaImage, Render
 
 pub struct Renderer {
     wallpaper: Wallpaper,
+    text: Text,
+    lyric: Option<String>,
 }
 
 impl Renderer {
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, image: &image::RgbaImage) -> Self {
         Self {
             wallpaper: Wallpaper::new(&gpu.device, &gpu.queue, format, image),
+            text: Text::new(&gpu.device, format),
+            lyric: None,
         }
+    }
+
+    /// The line to show; `None` or blank hides the text.
+    pub fn set_lyric(&mut self, line: Option<&str>) {
+        self.lyric = line.filter(|l| !l.trim().is_empty()).map(String::from);
     }
 
     /// Draws one frame into `target`, which is `size` pixels.
     pub fn draw(&mut self, gpu: &Gpu, target: &wgpu::TextureView, size: (u32, u32)) {
+        self.text
+            .prepare(&gpu.device, &gpu.queue, self.lyric.as_deref(), size);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -109,6 +124,7 @@ impl Renderer {
                 ..Default::default()
             });
             self.wallpaper.draw(&gpu.queue, &mut pass, size);
+            self.text.draw(&mut pass);
         }
         gpu.queue.submit([encoder.finish()]);
     }
@@ -118,6 +134,7 @@ impl Renderer {
 /// without a desktop surface.
 pub async fn snapshot(
     image: &image::RgbaImage,
+    lyric: Option<&str>,
     size: (u32, u32),
     out: &Path,
 ) -> Result<(), RenderError> {
@@ -143,6 +160,7 @@ pub async fn snapshot(
         texture_binding_view_dimension: None,
     });
     let mut renderer = Renderer::new(&gpu, format, image);
+    renderer.set_lyric(lyric);
     renderer.draw(&gpu, &texture.create_view(&Default::default()), size);
 
     // Rows in a texture-to-buffer copy must be 256-byte aligned.

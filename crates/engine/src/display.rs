@@ -3,6 +3,10 @@
 
 use lyricwall_host::{HostApp, RawTarget, SurfaceId};
 use lyricwall_render::{Gpu, Renderer};
+use std::sync::{Arc, Mutex};
+
+/// The line the wallpaper should show. Written by the engine, read on each draw.
+pub type SharedLyric = Arc<Mutex<Option<String>>>;
 
 struct Target {
     surface: wgpu::Surface<'static>,
@@ -16,17 +20,19 @@ pub struct Display {
     renderer: Option<Renderer>,
     // shortcut: one surface; multi-monitor (phase 6) turns this into a map by SurfaceId.
     target: Option<Target>,
+    lyric: SharedLyric,
     failed: bool,
 }
 
 impl Display {
-    pub fn new(rt: tokio::runtime::Handle, image: image::RgbaImage) -> Self {
+    pub fn new(rt: tokio::runtime::Handle, image: image::RgbaImage, lyric: SharedLyric) -> Self {
         Self {
             rt,
             image,
             gpu: None,
             renderer: None,
             target: None,
+            lyric,
             failed: false,
         }
     }
@@ -124,6 +130,9 @@ impl HostApp for Display {
                 return false;
             }
         };
+        if let Ok(line) = self.lyric.lock() {
+            renderer.set_lyric(line.as_deref());
+        }
         let view = frame.texture.create_view(&Default::default());
         renderer.draw(gpu, &view, (t.config.width, t.config.height));
         gpu.queue.present(frame);
