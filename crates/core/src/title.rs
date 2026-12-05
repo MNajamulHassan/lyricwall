@@ -28,6 +28,8 @@ const BROWSERS: &[&str] = &[
     "vivaldi",
     "librewolf",
     "zen",
+    // Firefox's AppUserModelId on Windows.
+    "308046b0af4a39cb",
 ];
 
 pub fn is_browser(source_app: &str) -> bool {
@@ -213,6 +215,14 @@ mod tests {
             run("", "Open Hearts • The Weeknd", "chromium"),
             pair("The Weeknd", "Open Hearts")
         );
+    }
+
+    #[test]
+    fn windows_browser_ids_detected() {
+        assert!(is_browser("308046B0AF4A39CB"));
+        assert!(is_browser("MSEdge"));
+        assert!(is_browser("Chrome"));
+        assert!(!is_browser("Spotify.exe"));
     }
 
     #[test]

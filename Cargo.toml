@@ -22,3 +22,4 @@ reqwest = { version = "0.13", features = ["json", "query"] }
 directories = "6.0"
 zbus = { version = "6.5", default-features = false, features = ["tokio", "proxy"] }
 futures-util = { version = "0.3", default-features = false }
+windows = { version = "0.101", features = ["Media_Control", "Foundation"] }

@@ -10,6 +10,14 @@ pub mod mpris;
 #[cfg(target_os = "linux")]
 pub type PlatformSource = mpris::Mpris;
 
+#[cfg(target_os = "windows")]
+pub mod smtc;
+#[cfg(any(target_os = "windows", test))]
+mod ticks;
+
+#[cfg(target_os = "windows")]
+pub type PlatformSource = smtc::Smtc;
+
 #[derive(Debug, thiserror::Error)]
 pub enum MediaError {
     #[error("media backend error: {0}")]
